@@ -8,12 +8,13 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
 
-use egui::{Color32, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 
 use crate::emotes::{self, EMOTES, PALETTE};
 use crate::link::{Conn, Shared};
 use crate::media::{self, Fit, Loaded};
 use crate::proto::{self, Image, Rgb};
+use crate::scene::{self, Kind, Layer};
 use theme::{Icon, Look};
 
 /// What the platform does for the interface.
@@ -89,6 +90,34 @@ enum Tab {
     Pixel,
     Emotes,
     Image,
+    Compose,
+}
+
+/// A layer of the Compose tab and its texture for the preview, made from `kind`.
+struct Placed {
+    layer: Layer,
+    tex: Option<(Kind, Vec2, TextureHandle)>,
+}
+
+impl Placed {
+    /// The size on the display, in display pixels.
+    fn size(&self) -> Vec2 {
+        self.tex.as_ref().map_or(Vec2::ZERO, |t| t.1)
+    }
+
+    fn rect(&self) -> Rect {
+        Rect::from_min_size(pos2(self.layer.x as f32, self.layer.y as f32), self.size())
+    }
+}
+
+/// The layers, the background and the message for them.
+type Composed = (Vec<Layer>, Rgb, Result<Vec<u8>, String>);
+
+enum Drag {
+    /// The point of the layer under the finger, from its top left corner.
+    Move(Vec2),
+    /// The layer when the drag started, its height and the start of the pointer, in display pixels.
+    Resize { kind: Kind, from: usize, y: f32 },
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -138,6 +167,13 @@ pub struct Studio {
     image_bg: Color32,
     path: String,
     new_pin: String,
+
+    layers: Vec<Placed>,
+    selected: Option<usize>,
+    drag: Option<Drag>,
+    compose_bg: Color32,
+    /// The message of the Compose tab and the layers that it shows. It is made again only when no pointer is down.
+    composed: Option<Composed>,
 }
 
 fn rgb(c: Color32) -> Rgb {
@@ -194,6 +230,11 @@ impl Studio {
             image_bg: Color32::BLACK,
             path: String::new(),
             new_pin: String::new(),
+            layers: Vec::new(),
+            selected: None,
+            drag: None,
+            compose_bg: Color32::from_rgb(0x10, 0x10, 0x0C),
+            composed: None,
         }
     }
 
@@ -242,6 +283,7 @@ impl Studio {
             })),
             Tab::Emotes => Some(image(EMOTES[self.emote].image())),
             Tab::Image => self.picked.as_ref().map(|l| Ok(l.message.clone())),
+            Tab::Compose if !self.layers.is_empty() => self.composed.as_ref().map(|(_, _, m)| m.clone()),
             _ => None,
         }
     }
@@ -271,8 +313,11 @@ impl Studio {
     }
 
     /// The whole interface, in the root `Ui` of the window.
-    pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
-        let ctx = &ui.ctx().clone();
+    pub fn show(&mut self, root: &mut egui::Ui) -> Vec<Action> {
+        let ctx = &root.ctx().clone();
+        // The root Ui includes the status bar and the camera cutout; the panels stay in the safe area.
+        root.painter().rect_filled(root.max_rect(), 0.0, theme::surface());
+        let ui = &mut root.new_child(egui::UiBuilder::new().max_rect(ctx.content_rect()));
         if self.installed.is_none() {
             theme::install(ctx, self.settings.look);
             self.installed = Some(self.settings.look);
@@ -308,6 +353,7 @@ impl Studio {
             }
         }
 
+        self.refresh_composed(ctx);
         self.bar(ui, &mut actions);
         self.bottom(ui, &mut actions);
         egui::CentralPanel::default()
@@ -326,6 +372,7 @@ impl Studio {
                                 (Tab::Pixel, "Pixel"),
                                 (Tab::Emotes, "Emotes"),
                                 (Tab::Image, "Image"),
+                                (Tab::Compose, "Compose"),
                             ],
                         );
                     });
@@ -337,6 +384,7 @@ impl Studio {
                             Tab::Pixel => self.pixel_editor(ui),
                             Tab::Emotes => self.emote_picker(ui),
                             Tab::Image => self.image_picker(ui, &mut actions),
+                            Tab::Compose => self.compose_editor(ui),
                         }
                     });
                 });
@@ -433,7 +481,7 @@ impl Studio {
     fn preview(&mut self, ui: &mut egui::Ui) {
         let w = ui.available_width().min(theme::PREVIEW_MAX);
         let size = vec2(w, w * proto::HEIGHT as f32 / proto::WIDTH as f32);
-        let sense = if self.tab == Tab::Pixel {
+        let sense = if matches!(self.tab, Tab::Pixel | Tab::Compose) {
             Sense::click_and_drag()
         } else {
             Sense::hover()
@@ -509,6 +557,7 @@ impl Studio {
                     PALETTE[0],
                 );
             }
+            Tab::Compose => self.compose_preview(ui, &painter, rect, &response),
             Tab::Image => {
                 painter.rect_filled(rect, 0.0, self.image_bg);
                 if let Some(l) = &self.picked
@@ -655,6 +704,10 @@ impl Studio {
     fn emote_picker(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(EMOTES[self.emote].name).strong());
+            if ui.button("Add to Compose").clicked() {
+                self.add_layer(emote_kind(self.emote));
+                self.tab = Tab::Compose;
+            }
             if ui.button("Edit in Pixel").clicked() {
                 self.grid = (emotes::SIZE, emotes::SIZE);
                 self.pixels = EMOTES[self.emote].pixels();
@@ -703,6 +756,207 @@ impl Studio {
                 if r.clicked() {
                     self.emote = i;
                 }
+            }
+        });
+    }
+
+    fn add_layer(&mut self, kind: Kind) {
+        let s = kind.sprite();
+        let layer = Layer {
+            x: (proto::WIDTH as i32 - s.w as i32) / 2,
+            y: (proto::HEIGHT as i32 - s.h as i32) / 2,
+            kind,
+        };
+        self.layers.push(Placed { layer, tex: None });
+        self.selected = Some(self.layers.len() - 1);
+    }
+
+    /// Makes the message again after a change, but not while a finger moves a layer or a slider.
+    fn refresh_composed(&mut self, ctx: &egui::Context) {
+        if self.tab != Tab::Compose || self.layers.is_empty() || ctx.input(|i| i.pointer.any_down()) {
+            return;
+        }
+        let layers: Vec<Layer> = self.layers.iter().map(|p| p.layer.clone()).collect();
+        let bg = rgb(self.compose_bg);
+        if self.composed.as_ref().is_some_and(|(l, b, _)| *l == layers && *b == bg) {
+            return;
+        }
+        let msg = proto::image(&scene::render(&layers, bg)).map_err(|e| format!("{e:?}"));
+        self.composed = Some((layers, bg, msg));
+    }
+
+    fn compose_preview(&mut self, ui: &egui::Ui, painter: &egui::Painter, rect: Rect, response: &egui::Response) {
+        let s = rect.width() / proto::WIDTH as f32;
+        for (i, p) in self.layers.iter_mut().enumerate() {
+            if p.tex.as_ref().is_some_and(|t| t.0 == p.layer.kind) {
+                continue;
+            }
+            let sp = p.layer.kind.sprite();
+            let img = egui::ColorImage::from_rgba_unmultiplied([sp.w, sp.h], sp.rgba.as_flattened());
+            let filter = if matches!(p.layer.kind, Kind::Pixels { .. }) {
+                TextureOptions::NEAREST
+            } else {
+                TextureOptions::LINEAR
+            };
+            let size = vec2(sp.w as f32, sp.h as f32);
+            p.tex = Some((
+                p.layer.kind.clone(),
+                size,
+                ui.ctx().load_texture(format!("layer{i}"), img, filter),
+            ));
+        }
+        let to_display = |p: Pos2| ((p - rect.min) / s).to_pos2();
+        let to_screen = |r: Rect| Rect::from_min_max(rect.min + r.min.to_vec2() * s, rect.min + r.max.to_vec2() * s);
+        // The handle stays on the preview, also when the layer is partly off the screen.
+        let handle = |p: &Placed| {
+            let c = to_screen(p.rect()).max.min(rect.max - Vec2::splat(theme::HANDLE / 2.0));
+            Rect::from_center_size(c, Vec2::splat(theme::HANDLE))
+        };
+
+        if (response.drag_started() || response.clicked())
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            let sel = self.selected.and_then(|i| self.layers.get(i));
+            if response.drag_started()
+                && let Some(p) = sel.filter(|p| handle(p).contains(origin))
+            {
+                self.drag = Some(Drag::Resize {
+                    kind: p.layer.kind.clone(),
+                    from: p.size().y as usize,
+                    y: to_display(origin).y,
+                });
+            } else {
+                let at = to_display(origin);
+                self.selected = self.layers.iter().rposition(|p| p.rect().contains(at));
+                self.drag = None;
+                if response.drag_started()
+                    && let Some(i) = self.selected
+                {
+                    self.drag = Some(Drag::Move(at - self.layers[i].rect().min));
+                }
+            }
+        }
+        if response.dragged()
+            && let (Some(i), Some(pointer)) = (self.selected, response.interact_pointer_pos())
+            && let Some(p) = self.layers.get_mut(i)
+        {
+            let at = to_display(pointer);
+            match &self.drag {
+                Some(Drag::Move(grab)) => {
+                    // A part of the layer stays on the screen, so that it can be moved back.
+                    let (min, size) = (at - *grab, p.size());
+                    let keep = 16.0;
+                    p.layer.x = min.x.round().clamp(keep - size.x, proto::WIDTH as f32 - keep) as i32;
+                    p.layer.y = min.y.round().clamp(keep - size.y, proto::HEIGHT as f32 - keep) as i32;
+                }
+                Some(Drag::Resize { kind, from, y }) => {
+                    let mut k = kind.clone();
+                    k.set_height(*from as f32 + at.y - y, *from);
+                    p.layer.kind = k;
+                }
+                None => {}
+            }
+        }
+        if response.drag_stopped() {
+            self.drag = None;
+        }
+
+        painter.rect_filled(rect, 0.0, self.compose_bg);
+        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        for p in &self.layers {
+            if let Some((_, _, tex)) = &p.tex {
+                painter.image(tex.id(), to_screen(p.rect()), uv, Color32::WHITE);
+            }
+        }
+        if let Some(p) = self.selected.and_then(|i| self.layers.get(i)) {
+            let stroke = Stroke::new(2.0, theme::command());
+            painter.rect_stroke(to_screen(p.rect()), 0.0, stroke, egui::StrokeKind::Outside);
+            painter.rect_filled(
+                Rect::from_center_size(handle(p).center(), Vec2::splat(theme::SPACE_4)),
+                theme::radius_control(),
+                theme::command(),
+            );
+        }
+        if self.layers.is_empty() {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Add text, an emote or your drawing below",
+                egui::FontId::proportional(theme::TYPE_BODY),
+                theme::muted(),
+            );
+        }
+    }
+
+    fn compose_editor(&mut self, ui: &mut egui::Ui) {
+        row(ui, "Add", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Text").clicked() {
+                    self.add_layer(Kind::Text {
+                        text: "Text".into(),
+                        size: 96,
+                        color: rgb(self.fg),
+                    });
+                }
+                if ui.button(format!("Emote: {}", EMOTES[self.emote].name)).clicked() {
+                    self.add_layer(emote_kind(self.emote));
+                }
+                if ui.button("Drawing").clicked() {
+                    let (w, h) = self.grid;
+                    self.add_layer(Kind::Pixels {
+                        w,
+                        h,
+                        px: self.pixels.clone(),
+                        clear: self.pixel_bg,
+                        scale: (proto::HEIGHT as usize / 2 / h).max(1) as u16,
+                    });
+                }
+            });
+        });
+        row(ui, "Background", |ui| {
+            ui.color_edit_button_srgba(&mut self.compose_bg);
+        });
+        let Some(i) = self.selected.filter(|&i| i < self.layers.len()) else {
+            ui.label(theme::caption(
+                "Tap a layer on the preview to select it. Drag it to move it. Drag its corner to change the size.",
+            ));
+            return;
+        };
+        match &mut self.layers[i].layer.kind {
+            Kind::Text { text, size, color: c } => {
+                ui.add(
+                    egui::TextEdit::multiline(text)
+                        .desired_rows(2)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Text"),
+                );
+                row(ui, "Size", |ui| {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 96.0).max(80.0);
+                    ui.add(egui::Slider::new(size, 8..=480).suffix(" px"));
+                });
+                row(ui, "Colour", |ui| {
+                    let mut c32 = color(*c);
+                    if ui.color_edit_button_srgba(&mut c32).changed() {
+                        *c = rgb(c32);
+                    }
+                });
+            }
+            Kind::Pixels { scale, .. } => {
+                row(ui, "Size", |ui| {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 96.0).max(80.0);
+                    ui.add(egui::Slider::new(scale, 1..=scene::MAX_SCALE).suffix(" ×"));
+                });
+            }
+        }
+        row(ui, "Layer", |ui| {
+            if ui.button("To front").clicked() {
+                let p = self.layers.remove(i);
+                self.layers.push(p);
+                self.selected = Some(self.layers.len() - 1);
+            }
+            if ui.button("Delete").clicked() {
+                self.layers.remove(i);
+                self.selected = None;
             }
         });
     }
@@ -875,6 +1129,16 @@ fn indexed(painter: &egui::Painter, rect: Rect, w: usize, h: usize, px: &[u8], p
         }
     }
     area
+}
+
+fn emote_kind(i: usize) -> Kind {
+    Kind::Pixels {
+        w: emotes::SIZE,
+        h: emotes::SIZE,
+        px: EMOTES[i].pixels(),
+        clear: 0,
+        scale: 8,
+    }
 }
 
 fn current_frame(ui: &egui::Ui, im: &Image) -> usize {

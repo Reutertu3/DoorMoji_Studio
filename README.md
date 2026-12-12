@@ -21,7 +21,8 @@ The screenshots come from the desktop test bench, connected to the DoorMoji simu
 | --- | --- |
 | Text | Text with a size from 24 to 400 pixels, a text colour and a background colour. Long text can scroll in one line. Buttons give frequent texts. |
 | Pixel | A pixel editor: 16 colours, pen, fill, erase. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. You draw on the preview. |
-| Emotes | 33 built-in pixel emotes in five groups: Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons. All are original designs. **Edit in Pixel** copies an emote to the pixel editor. |
+| Emotes | 33 built-in pixel emotes in five groups: Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons. All are original designs. **Edit in Pixel** copies an emote to the pixel editor. **Add to Compose** adds it as a layer. |
+| Compose | Text, emotes and your drawing as layers on one screen. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. **To front** and **Delete** change the selected layer. The app makes one image from the layers. |
 | Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
 
 - The preview shows the 800 × 480 screen of the display as the display shows it.
@@ -52,6 +53,7 @@ computer. Only `src/android/` and `android/` are specific to Android.
 | --- | --- |
 | `src/proto.rs` | The protocol (`PROTOCOL.md` of the DoorMoji firmware) |
 | `src/media.rs` | Image files to an indexed image: scale, crop, palette (exact colours or NeuQuant) |
+| `src/scene.rs` | The layers of the Compose tab and the image made from them |
 | `src/emotes.rs` | The built-in emotes and the 16 colours of the pixel editor |
 | `src/link.rs` | The link state; TCP to the simulator |
 | `src/ui/` | The interface. `theme.rs` holds the design tokens of OxideFPV. |

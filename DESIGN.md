@@ -25,6 +25,7 @@ type scale, palettes. New tokens:
 | `SETTINGS_WIDTH` | 440 | The settings panel, centred below the bar. |
 | `PREVIEW_MAX` | 720 | The maximum width of the preview and of the editor column. |
 | `SWATCH` | 36 | A colour of the pixel editor. With 4 of spacing, a finger has 40. |
+| `HANDLE` | 40 | The touch area of the resize handle of a layer (Compose). The handle shows as a 16 square. |
 | `LABEL_COLUMN` | 128 | The label keyline of the rows (Size, Colours, Tool). |
 
 The OSD tokens and `RAIL_WIDTH` of OxideFPV are not used.
@@ -36,8 +37,10 @@ The OSD tokens and `RAIL_WIDTH` of OxideFPV are not used.
   (primary) or **Disconnect**.
 - **Preview**: the 800 × 480 screen at the full column width, 5 : 3. It shows the content as the display does:
   text in B612 Bold, indexed images enlarged by whole numbers. In the Pixel tab, the preview is the drawing area
-  with a light grid (white at 7 %).
-- **Tabs**: `theme::segmented` below the preview: Text, Pixel, Emotes, Image.
+  with a light grid (white at 7 %). In the Compose tab, the preview shows the layers: a tap selects one, a drag
+  moves it, a drag of the handle at its bottom right corner changes its size. The selected layer has a 2 outline in
+  `command`.
+- **Tabs**: `theme::segmented` below the preview: Text, Pixel, Emotes, Image, Compose.
 - **Editor**: below the tabs. Rows with the label on `LABEL_COLUMN`.
 - **Send area** at the bottom, full width: the last result (✔ in `engaged`, ⚠ in `warning`), the primary button
   **Send to DoorMoji**, and a caption when there is no connection.

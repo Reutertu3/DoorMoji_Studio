@@ -183,6 +183,8 @@ pub const SETTINGS_WIDTH: f32 = 440.0;
 pub const PREVIEW_MAX: f32 = 720.0;
 /// A colour swatch of the pixel editor.
 pub const SWATCH: f32 = 36.0;
+/// The touch area of the resize handle of a layer in the Compose tab.
+pub const HANDLE: f32 = 40.0;
 /// The label keyline of the settings rows.
 pub const LABEL_COLUMN: f32 = 128.0;
 

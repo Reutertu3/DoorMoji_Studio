@@ -7,6 +7,7 @@ pub mod emotes;
 pub mod link;
 pub mod media;
 pub mod proto;
+pub mod scene;
 pub mod ui;
 
 #[cfg(target_os = "android")]
