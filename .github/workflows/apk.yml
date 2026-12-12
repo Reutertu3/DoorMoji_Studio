@@ -1,8 +1,8 @@
 # Builds the release APK on each push and pull request. A tag v* also makes a GitHub release with the APK.
 #
 # Signing: set the secrets DOORMOJI_KEYSTORE_B64 (base64 of the keystore), DOORMOJI_KEYSTORE_PASS,
-# DOORMOJI_KEY_ALIAS and DOORMOJI_KEY_PASS. Without them, each run signs with a new debug key, and Android cannot
-# update an installed APK with it.
+# DOORMOJI_KEY_ALIAS and DOORMOJI_KEY_PASS. A run without them fails, but a pull request then signs with a new debug
+# key.
 name: APK
 
 on:
@@ -43,7 +43,11 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.DOORMOJI_KEYSTORE_B64 }}
         run: |
-          [ -n "$KEYSTORE_B64" ] || exit 0
+          # Pull requests from forks get no secrets: they use the debug key.
+          if [ -z "$KEYSTORE_B64" ]; then
+            [ "$GITHUB_EVENT_NAME" = pull_request ] && exit 0
+            echo "::error::Secret DOORMOJI_KEYSTORE_B64 is missing" && exit 1
+          fi
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
           echo "DOORMOJI_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
 
