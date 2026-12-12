@@ -13,6 +13,10 @@ pub const TEXT: u8 = 0x01;
 pub const IMAGE: u8 = 0x02;
 pub const BRIGHTNESS: u8 = 0x03;
 pub const PIN: u8 = 0x04;
+/// A sequence goes in three kinds of frames (docs/SEQUENCES.md, `sequence::Sequence::frames`).
+pub const SEQ_BEGIN: u8 = 0x05;
+pub const SEQ_STEP: u8 = 0x06;
+pub const SEQ_END: u8 = 0x07;
 pub const RESULT: u8 = 0x80;
 
 pub fn crc32(data: &[u8]) -> u32 {
@@ -231,6 +235,12 @@ impl Status {
             Status::Ok if kind == BRIGHTNESS => "The brightness is set.".into(),
             Status::Ok if kind == PIN => "The PIN of the DoorMoji is changed.".into(),
             Status::Format if kind == PIN => "The DoorMoji refused the PIN. Use 4 to 8 digits.".into(),
+            Status::Ok if kind == SEQ_END => "The DoorMoji plays the sequence.".into(),
+            Status::Ok if kind == SEQ_BEGIN || kind == SEQ_STEP => {
+                "The DoorMoji received a part of the sequence.".into()
+            }
+            Status::Format if kind == SEQ_BEGIN => "Update the DoorMoji firmware to play sequences.".into(),
+            Status::Size if kind == SEQ_BEGIN => "The sequence is too large for the DoorMoji (8 MB).".into(),
             Status::Ok => "Shown on the DoorMoji.".into(),
             Status::Crc => "Transfer error. Send again.".into(),
             Status::Format => "The DoorMoji cannot read this message. Update the firmware.".into(),

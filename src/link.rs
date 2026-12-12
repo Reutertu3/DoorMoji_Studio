@@ -1,6 +1,7 @@
 //! The connection to the display. Bluetooth LE goes through the Android code (Java: `Ble.java`); TCP to the DoorMoji
 //! simulator runs here, on all systems. Both report into [`Shared`].
 
+use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -32,6 +33,27 @@ pub struct State {
     pub message: Option<(bool, String)>,
     /// The type of the message that goes out (or went out last): the text of the result depends on it.
     pub kind: u8,
+    /// A message in more than one frame (a sequence): the frames after the one that goes out, and the frame count.
+    queue: VecDeque<Vec<u8>>,
+    pub frames: Option<(usize, usize)>,
+    /// The next frame of the queue after a RESULT OK: the interface sends it (`take_outbox`).
+    outbox: Option<Vec<u8>>,
+}
+
+impl State {
+    fn start(&mut self, frame: &[u8]) {
+        self.sending = Some((0, frame.len(), Instant::now()));
+        self.kind = frame.get(2).copied().unwrap_or(0);
+        self.message = None;
+    }
+
+    fn stop(&mut self, ok: bool, text: String) {
+        self.sending = None;
+        self.queue.clear();
+        self.frames = None;
+        self.outbox = None;
+        self.message = Some((ok, text));
+    }
 }
 
 #[derive(Default)]
@@ -65,8 +87,7 @@ impl Shared {
     pub fn set_conn(&self, conn: Conn, peer: &str) {
         self.update(|s| {
             if conn != Conn::Ready && s.sending.is_some() {
-                s.sending = None;
-                s.message = Some((false, "The connection is lost.".into()));
+                s.stop(false, "The connection is lost.".into());
             }
             s.conn = conn;
             s.peer = peer.into();
@@ -89,9 +110,15 @@ impl Shared {
         let results = lock(&self.results).push(data);
         for r in results {
             log::info!("display: {r:?}");
-            self.update(|s| {
-                s.sending = None;
-                s.message = Some((r == Status::Ok, r.text(s.kind)));
+            self.update(|s| match s.queue.pop_front() {
+                Some(next) if r == Status::Ok => {
+                    s.start(&next);
+                    if let Some((done, _)) = &mut s.frames {
+                        *done += 1;
+                    }
+                    s.outbox = Some(next);
+                }
+                _ => s.stop(r == Status::Ok, r.text(s.kind)),
             });
         }
     }
@@ -101,13 +128,35 @@ impl Shared {
         let mut ok = false;
         self.update(|s| {
             if s.conn == Conn::Ready && s.sending.is_none() {
-                s.sending = Some((0, frame.len(), Instant::now()));
-                s.kind = frame.get(2).copied().unwrap_or(0);
-                s.message = None;
+                s.start(frame);
                 ok = true;
             }
         });
         ok
+    }
+
+    /// Marks the start of a message in more than one frame. Returns the first frame: send it as for `begin_send`.
+    /// After each RESULT OK, `take_outbox` gives the next frame. The first error ends the message.
+    pub fn begin_frames(&self, mut frames: Vec<Vec<u8>>) -> Option<Vec<u8>> {
+        if frames.is_empty() {
+            return None;
+        }
+        let first = frames.remove(0);
+        let mut ok = false;
+        self.update(|s| {
+            if s.conn == Conn::Ready && s.sending.is_none() {
+                s.start(&first);
+                s.frames = Some((1, frames.len() + 1));
+                s.queue = frames.into();
+                ok = true;
+            }
+        });
+        ok.then_some(first)
+    }
+
+    /// The next frame to send, after a RESULT OK of a message in more than one frame.
+    pub fn take_outbox(&self) -> Option<Vec<u8>> {
+        self.state().outbox.take()
     }
 
     /// Call from the interface loop: ends a send without an answer.
@@ -117,10 +166,7 @@ impl Shared {
             .sending
             .is_some_and(|(_, _, t)| t.elapsed() > ANSWER_TIMEOUT);
         if late {
-            self.update(|s| {
-                s.sending = None;
-                s.message = Some((false, "No answer from the DoorMoji.".into()));
-            });
+            self.update(|s| s.stop(false, "No answer from the DoorMoji.".into()));
         }
     }
 
@@ -174,10 +220,7 @@ impl Shared {
         std::thread::spawn(move || {
             for (i, chunk) in data.chunks(4096).enumerate() {
                 if stream.write_all(chunk).is_err() {
-                    me.update(|s| {
-                        s.sending = None;
-                        s.message = Some((false, "The connection is lost.".into()));
-                    });
+                    me.update(|s| s.stop(false, "The connection is lost.".into()));
                     return;
                 }
                 me.progress((i * 4096 + chunk.len()).min(data.len()), data.len());

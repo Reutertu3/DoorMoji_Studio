@@ -105,6 +105,26 @@ impl Sequence {
         b
     }
 
+    /// The frames that send the sequence to the display: SEQ_BEGIN, one SEQ_STEP per step, SEQ_END. The display
+    /// answers each one; send the next one only after a RESULT OK.
+    pub fn frames(&self) -> Vec<Vec<u8>> {
+        let data = self.encode();
+        let head = 5 + usize::from(data[4]);
+        let mut begin = (data.len() as u32).to_le_bytes().to_vec();
+        begin.extend_from_slice(&data[..head]);
+        let mut out = vec![proto::frame(proto::SEQ_BEGIN, &begin)];
+        let mut at = head;
+        for i in 0..self.steps.len().min(MAX_STEPS) {
+            let len = 12 + u32::from_le_bytes(data[at + 8..at + 12].try_into().unwrap()) as usize;
+            let mut step = (i as u16).to_le_bytes().to_vec();
+            step.extend_from_slice(&data[at..at + len]);
+            out.push(proto::frame(proto::SEQ_STEP, &step));
+            at += len;
+        }
+        out.push(proto::frame(proto::SEQ_END, &proto::crc32(&data).to_le_bytes()));
+        out
+    }
+
     /// None when the data is not a valid sequence (a damaged file or a newer version).
     pub fn decode(b: &[u8]) -> Option<Sequence> {
         let mut r = Reader(b);
@@ -580,6 +600,31 @@ mod tests {
         let mut tr = b;
         tr[11] = 99;
         assert!(Sequence::decode(&tr).is_none());
+    }
+
+    #[test]
+    fn frames_carry_the_encoded_sequence() {
+        let s = sample();
+        let data = s.encode();
+        let frames = s.frames();
+        assert_eq!(frames.len(), 4);
+        let parts: Vec<(u8, Vec<u8>)> = frames
+            .iter()
+            .map(|f| proto::unframe(f).map(|(k, p)| (k, p.to_vec())).unwrap())
+            .collect();
+        assert_eq!(parts[0].0, proto::SEQ_BEGIN);
+        assert_eq!(parts[0].1[..4], (data.len() as u32).to_le_bytes());
+        // The header, then each step without its index: the encoded sequence.
+        let mut joined = parts[0].1[4..].to_vec();
+        for (i, (kind, p)) in parts[1..3].iter().enumerate() {
+            assert_eq!(
+                (*kind, p[..2].to_vec()),
+                (proto::SEQ_STEP, (i as u16).to_le_bytes().to_vec())
+            );
+            joined.extend_from_slice(&p[2..]);
+        }
+        assert_eq!(joined, data);
+        assert_eq!(parts[3], (proto::SEQ_END, proto::crc32(&data).to_le_bytes().to_vec()));
     }
 
     #[test]

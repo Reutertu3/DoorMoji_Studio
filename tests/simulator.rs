@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use doormojistudio::link::{Conn, Shared};
+use doormojistudio::sequence::{Sequence, Step, Transition};
 use doormojistudio::{emotes, media, proto};
 
 fn wait(shared: &Shared, f: impl Fn(&doormojistudio::link::State) -> bool) {
@@ -26,6 +27,26 @@ fn send(shared: &Arc<Shared>, name: &str, data: Vec<u8>) {
     let message = shared.state().message.clone();
     println!("{name}: {message:?}");
     assert_eq!(message.map(|m| m.0), Some(true), "{name}");
+}
+
+/// A message in more than one frame: each frame goes after the RESULT OK of the frame before.
+fn send_frames(shared: &Arc<Shared>, name: &str, frames: Vec<Vec<u8>>) {
+    let count = frames.len();
+    shared.tcp_send(shared.begin_frames(frames).expect("idle link"));
+    let mut sent = 1;
+    let start = Instant::now();
+    while shared.state().sending.is_some() {
+        assert!(start.elapsed() < Duration::from_secs(30), "timeout");
+        if let Some(next) = shared.take_outbox() {
+            shared.tcp_send(next);
+            sent += 1;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let message = shared.state().message.clone();
+    println!("{name}: {sent} of {count} frames, {message:?}");
+    assert_eq!(message.map(|m| m.0), Some(true), "{name}");
+    assert_eq!(sent, count, "{name}");
 }
 
 #[test]
@@ -79,4 +100,38 @@ fn simulator_shows_all_kinds() {
     wait(&shared, |s| s.sending.is_none());
     assert_eq!(shared.state().message.clone().map(|m| m.0), Some(false));
     send(&shared, "text after error", proto::text(&text));
+
+    // A sequence of three screens with transitions; then a text stops it.
+    let step = |frame: Vec<u8>, transition| {
+        let (kind, payload) = proto::unframe(&frame).map(|(k, p)| (k, p.to_vec())).unwrap();
+        Step {
+            kind,
+            payload,
+            hold_ms: 1500,
+            transition,
+            transition_ms: 400,
+        }
+    };
+    let seq = Sequence {
+        name: "End-to-end".into(),
+        random: false,
+        steps: vec![
+            step(proto::text(&text), Transition::Cut),
+            step(proto::image(&emotes::EMOTES[1].image()).unwrap(), Transition::FlipClock),
+            step(
+                proto::text(&proto::Text {
+                    text: "Back soon",
+                    ..text
+                }),
+                Transition::Dissolve,
+            ),
+        ],
+    };
+    send_frames(&shared, "sequence", seq.frames());
+    assert_eq!(
+        shared.state().message.clone().unwrap().1,
+        "The DoorMoji plays the sequence."
+    );
+    std::thread::sleep(Duration::from_millis(2500));
+    send(&shared, "text stops the sequence", proto::text(&text));
 }

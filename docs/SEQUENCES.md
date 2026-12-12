@@ -1,8 +1,8 @@
 # Sequences on the DoorMoji
 
-This document gives the plan to play sequences on the display. It is a proposal: the firmware and `PROTOCOL.md`
-do not have it yet. When the firmware gets it, move the protocol part to `PROTOCOL.md` and do the four parts of a
-protocol change together (see `CLAUDE.md`).
+This document gave the plan to play sequences on the display. The firmware has it now: `PROTOCOL.md` of the
+firmware is the specification of the frames. The sections below stay as the record of the plan; "Changes from the
+plan" gives where the firmware is different.
 
 The text follows ASD-STE100 (Simplified Technical English).
 
@@ -25,10 +25,10 @@ during its hold time.
 | DoorMoji Studio: sequence builder, preview with transitions, presets, text history | Done |
 | Format of a sequence (below) | Done: `src/sequence.rs`. The preset files use it. |
 | Transitions, reference implementation | Done: `sequence::transition` in `src/sequence.rs` |
-| Protocol frames SEQ_BEGIN, SEQ_STEP, SEQ_END | To do |
-| Firmware: storage, playback, transitions | To do |
-| Simulator and tests | To do |
-| DoorMoji Studio: send a sequence | To do. The Send button shows that the firmware cannot play sequences. |
+| Protocol frames SEQ_BEGIN, SEQ_STEP, SEQ_END | Done: `PROTOCOL.md` of the firmware, `Sequence::frames`, tests |
+| Firmware: storage, playback, transitions | Done: `main/seq.c`, `main/player.c` |
+| Simulator and tests | Done: `sim/test.c`, `sim/content_test.c`, `tests/simulator.rs` |
+| DoorMoji Studio: send a sequence | `src/link.rs` sends a queue of frames (`begin_frames`, `take_outbox`). To do: the Send button of the Sequence page and a call of `take_outbox` in the interface loop. |
 
 ## Format of a sequence
 
@@ -94,6 +94,20 @@ PSRAM bandwidth three times. Thus the cost of a transition is the area that chan
 
 Start with 20 frames per second for transitions. Measure on the board with the panel clock of `config.h`. If the
 picture shifts, lower the frame rate of the expensive transitions first.
+
+## Changes from the plan
+
+- SEQ_BEGIN erases only the header sector and the first data sector. Each SEQ_STEP erases the sectors that it
+  needs. Thus no frame waits for the erase of 8 MB.
+- The "active" flag is in the header sector of the partition, not in NVS. A TEXT or IMAGE clears it without an
+  erase (a flash write can change bits from 1 to 0).
+- The firmware reads the full sequence back from flash at SEQ_END and at power-on and compares the CRC-32.
+- The parser accepts a frame of 1 048 576 + 14 bytes: a SEQ_STEP with a full payload.
+- A transition uses three full-screen buffers (old picture, new picture, the picture on the screen): LVGL takes the
+  old and the new picture with `lv_snapshot_take`. If the memory is not sufficient, the step shows with a cut.
+- A fade changes the picture in 10 steps. The other transitions draw 20 pictures per second and change only the
+  areas that move.
+- The web API does not have the sequence types.
 
 ## Protocol (proposal)
 
