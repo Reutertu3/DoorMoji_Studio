@@ -1,0 +1,70 @@
+# Builds the release APK on each push and pull request. A tag v* also makes a GitHub release with the APK.
+#
+# Signing: set the secrets DOORMOJI_KEYSTORE_B64 (base64 of the keystore), DOORMOJI_KEYSTORE_PASS,
+# DOORMOJI_KEY_ALIAS and DOORMOJI_KEY_PASS. Without them, each run signs with a new debug key, and Android cannot
+# update an installed APK with it.
+name: APK
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Android SDK packages
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" > /dev/null
+
+      - name: Test
+        run: cargo test
+
+      - name: Keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.DOORMOJI_KEYSTORE_B64 }}
+        run: |
+          [ -n "$KEYSTORE_B64" ] || exit 0
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+          echo "DOORMOJI_KEYSTORE=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+
+      - name: Build APK
+        env:
+          DOORMOJI_KEYSTORE_PASS: ${{ secrets.DOORMOJI_KEYSTORE_PASS }}
+          DOORMOJI_KEY_ALIAS: ${{ secrets.DOORMOJI_KEY_ALIAS }}
+          DOORMOJI_KEY_PASS: ${{ secrets.DOORMOJI_KEY_PASS }}
+        run: |
+          # Empty secrets must not replace the defaults of build.sh.
+          for v in DOORMOJI_KEYSTORE_PASS DOORMOJI_KEY_ALIAS DOORMOJI_KEY_PASS; do [ -n "${!v}" ] || unset "$v"; done
+          ./build.sh
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify --print-certs target/apk/DoorMojiStudio.apk | grep SHA-256
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DoorMojiStudio-${{ github.sha }}
+          path: target/apk/DoorMojiStudio.apk
+
+      - name: Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" target/apk/DoorMojiStudio.apk --generate-notes

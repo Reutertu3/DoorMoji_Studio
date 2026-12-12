@@ -137,6 +137,11 @@ adb logcat -s doormoji        # the log of the Rust code
 
 `ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME` and `ANDROID_PLATFORM` select other installations.
 
+GitHub Actions ([.github/workflows/apk.yml](.github/workflows/apk.yml)) builds the release APK for each push to
+`main` and each pull request. The APK is an artifact of the run. A tag `v*` also makes a release with the APK. For a
+stable signature, set the secrets `DOORMOJI_KEYSTORE_B64` (`base64 -w0 release.keystore`), `DOORMOJI_KEYSTORE_PASS`,
+`DOORMOJI_KEY_ALIAS` and `DOORMOJI_KEY_PASS`. Without them, each run uses a new debug key.
+
 ## Known limits
 
 - The APK was not built yet on the development computer: it has no NDK and no rustup. The Android Rust code passes
