@@ -8,12 +8,20 @@ The text follows ASD-STE100 (Simplified Technical English).
 
 ## Direction
 
-- An editor for one small screen: the preview of the display is the centre of the interface.
+- An editor for one small screen: the preview of the display is the centre of the interface. It keeps its place
+  while the editor below it scrolls.
+- One idea per page. The bottom navigation has three pages: **Screen** (make one screen and send it),
+  **Sequence** (screens one after the other) and **Settings**.
+- The action is always at the same place: the action bar above the navigation. Send uses the content that the
+  preview shows. Nothing is sent from a page or a mode that is not visible.
+- Labels go above their controls (`theme::field`). A phone has no width for a label column.
+- A destructive action without undo asks for a second tap ("Confirm?" on the confirm fill, 4 s), as the vehicle
+  commands of OGC. The pixel editor has Undo.
 - The default theme is Dark. There is no video below the interface, so Glass has no function. It stays as an
   option for the family.
-- No idle movement. The only continuous movements are the content of the display (scrolling text, animation) and
-  the progress of a send.
-- The phone is in portrait or landscape. The layout is one column.
+- No idle movement. The only continuous movements are the content of the display (scrolling text, animation,
+  sequence preview) and the progress of a send.
+- Portrait and landscape. From `WIDE_LAYOUT` the stage is a column at the left of the editor.
 
 ## Tokens
 
@@ -22,34 +30,71 @@ type scale, palettes. New tokens:
 
 | Token | Value | Usage |
 | --- | --- | --- |
-| `SETTINGS_WIDTH` | 440 | The settings panel, centred below the bar. |
-| `PREVIEW_MAX` | 720 | The maximum width of the preview and of the editor column. |
+| `NAV_HEIGHT` | 56 | The bottom navigation: a 16 icon and a caption for each page. |
+| `WIDE_LAYOUT` | 760 | From this content width, the stage is a column (55 %, maximum `PREVIEW_MAX` + 2 `EDGE`) at the left. |
+| `PAGE_MAX` | 560 | The maximum width of an editor column and of the Settings page. |
+| `PREVIEW_MAX` | 720 | The maximum width of the preview. |
 | `SWATCH` | 36 | A colour of the pixel editor. With 4 of spacing, a finger has 40. |
-| `HANDLE` | 40 | The touch area of the resize handle of a layer (Compose). The handle shows as a 16 square. |
-| `LABEL_COLUMN` | 128 | The label keyline of the rows (Size, Colours, Tool). |
+| `EMOTE_TILE` | 64 | An emote in a gallery, 4 apart. |
+| `HANDLE` | 40 | The touch area of the resize handle of a layer. The handle shows as a 16 square. |
+| `THUMB` | 96 × 58 | The thumbnail of a screen in the sequence list (5 : 3). |
+| `CONFIRM_TIME` | 4 s | The time of the confirm step of a destructive button. |
+| `confirm_fill()` | #F0B24A | The fill of a button in its confirm step, with black text, in all themes (OGC). |
 
 The OSD tokens and `RAIL_WIDTH` of OxideFPV are not used.
+
+## Components
+
+| Component | Notes |
+| --- | --- |
+| Icon (`theme::paint_icon`) | 16 × 16, 2 pt lines or filled shapes in the text colour: Close, Plus, Undo, Trash, Up, Down, Play, Pause, Previous, Next, Stop, Expand, Screen, Sequence, Settings. |
+| Icon button (`theme::icon_button`) | `ICON_BUTTON` square, raised fill, control stroke. The name is the tooltip and the accessible name. Disabled: the icon in `muted` at 50 %. |
+| Tool button (`theme::tool_button`) | `CONTROL_HEIGHT`, an icon before the label ("+ Text"). |
+| Tabs (`theme::tabs`) | Equal parts over the full width, one row. Selected: command fill. For modes and for two or three options. |
+| Segmented (`theme::segmented`) | Parts of 72 minimum that wrap. For tools and grids. |
+| Field (`theme::field`) | The label as a caption in `muted` 4 above the control. |
+| Navigation item (`theme::nav_item`) | Icon 18 below the top edge, caption 40 below it, `muted`. Selected: `command`, and a 3 rust line at the top edge. |
+| Card (sequence screen) | 1 hairline frame, `radius_control`, padding 8. Selected: 2 `command` frame. |
+| Progress bar | 8 high, `RADIUS_CONTROL`, with a caption below it. |
 
 ## Layout
 
 - **Bar**, `BAR_HEIGHT` 48, at the top. Left: the state annunciator (OFFLINE, SEARCHING, CONNECTING, PAIRING,
-  CONNECTED, SENDING n %) and the name of the display as a caption. Right: Settings (menu symbol) and **Connect**
+  CONNECTED, SENDING n %) and the name of the display as a caption ("No display" when offline). Right: **Connect**
   (primary) or **Disconnect**.
-- **Preview**: the 800 × 480 screen at the full column width, 5 : 3. It shows the content as the display does:
-  text in B612 Bold, indexed images enlarged by whole numbers. In the Pixel tab, the preview is the drawing area
-  with a light grid (white at 7 %). In the Compose tab, the preview shows the layers: a tap selects one, a drag
-  moves it, a drag of the handle at its bottom right corner changes its size. The selected layer has a 2 outline in
-  `command`. In the Sequence tab, the preview shows the selected screen, or plays the sequence with the transitions
-  and the animations. The player controls and a progress bar are below the Order row.
-- **Sequence full screen**: black, the screen as large as the window allows (5 : 3), the player controls below it.
-  Back or **Close** goes back to the tab.
-- **Tabs**: `theme::segmented` below the preview: Text, Pixel, Emotes, Image, Compose, Sequence. On a phone they use two
-  lines.
-- **Editor**: below the tabs. Rows with the label on `LABEL_COLUMN`.
-- **Send area** at the bottom, full width: the last result (✔ in `engaged`, ⚠ in `warning`), the primary button
-  **Send to DoorMoji**, and a caption when there is no connection.
-- **Settings panel**: `theme::panel()`, `SETTINGS_WIDTH`, centred below the bar. Sections: Display (brightness),
-  Connection (link, simulator address), Appearance (theme), About. Close at the top right. Back closes it.
+- **Navigation**, `NAV_HEIGHT` 56, at the bottom: Screen, Sequence, Settings. Back goes to Screen.
+- **Action bar**, above the navigation, `EDGE` padding: one status line (the last result with ✔ in `engaged` or ⚠
+  in `warning`, a notice such as "Added as screen 3 of the sequence.", or "Connect to a DoorMoji to send."), then
+  the buttons.
+  - Screen: **Add to sequence** and the primary **Send to DoorMoji** in the rest of the width.
+  - Sequence: the primary **Send sequence**, disabled until the firmware can play sequences, with a caption.
+- **Stage**: the preview, 5 : 3, at the full width (`PREVIEW_MAX` at most, and small enough that the controls below
+  it fit in a wide window). It shows the content as the display does: text in B612 Bold, indexed images enlarged
+  by whole numbers.
+- **Screen page**: the stage, then the modes as `theme::tabs`: Text, Pixel, Image, Layers. The editor of the mode
+  scrolls below.
+  - Text: the text field; Quick texts (the sent texts with their style, then the presets); Style (size, text
+    colour, background, scroll in one line). "Clear the sent texts" confirms.
+  - Pixel: the preview is the drawing area with a light grid (white at 7 %). Tools (Pen, Fill, Erase) with Undo and
+    Clear (confirms) at the right; the 16 colours; Start from an emote (the gallery; an emote replaces the canvas);
+    Canvas (grid, "Use the pen colour as background").
+  - Image: Choose an image (Android) or a path and Load (desktop, also drop a file); the result; Placement (Fit or
+    Fill, background).
+  - Layers: the preview is the canvas. "+ Text", "+ Emote" (opens the gallery), "+ Drawing" (the Pixel canvas).
+    A tap selects a layer, a drag moves it, a drag of the handle at its bottom right corner changes its size. The
+    selected layer has a 2 outline in `command`. Selected layer: its text, size and colour; To front; Delete.
+    Screen: background; "Remove all layers" confirms.
+- **Sequence page**: the stage plays the sequence, with the transitions and the animations. Below it the transport:
+  Previous, Play or Pause (in `command`), Next, Stop, Full screen; the progress bar and its caption ("Screen 2 of
+  5", "Flip clock to screen 3", "3 screens · stopped"). The editor: Screens (cards: thumbnail, number and name,
+  "Show for", then the transition and its time, Up, Down and Remove, which confirms); Playback (order, real times
+  in the preview); Presets (save as, Load, Delete, which confirms).
+- **Sequence full screen**: black, the screen as large as the window allows (5 : 3), the transport below it with
+  Close in place of Full screen. Back also closes it.
+- **Settings page**: one column of `PAGE_MAX`. Sections: Display (brightness, new PIN), Connection (link,
+  simulator address), Appearance (theme), About.
+- **Empty states** say what to do: "Type a text below", "Choose an image below", "No screens yet" with a button to
+  the Screen page.
 
 ## States
 

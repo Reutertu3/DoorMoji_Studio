@@ -7,34 +7,57 @@ family and uses the design of OxideFPV.
 The text follows ASD-STE100 (Simplified Technical English).
 
 <p>
-  <img src="docs/app-text.png" width="200" alt="Text tab">
-  <img src="docs/app-emotes.png" width="200" alt="Emotes tab">
-  <img src="docs/app-pixel.png" width="200" alt="Pixel tab">
-  <img src="docs/app-settings.png" width="200" alt="Settings">
+  <img src="docs/app-text.png" width="160" alt="Screen page, Text mode">
+  <img src="docs/app-pixel.png" width="160" alt="Screen page, Pixel mode">
+  <img src="docs/app-layers.png" width="160" alt="Screen page, Layers mode">
+  <img src="docs/app-sequence.png" width="160" alt="Sequence page">
+  <img src="docs/app-settings.png" width="160" alt="Settings page">
 </p>
 
-The screenshots come from the desktop test bench, connected to the DoorMoji simulator.
+The screenshots come from the desktop test bench
+(`DOORMOJI_VIEW=sequence DOORMOJI_SHOT=docs/app-sequence.png cargo run --features desktop`).
 
 ## Function
 
-| Tab | Function |
-| --- | --- |
-| Text | Text with a size from 24 to 400 pixels, a text colour and a background colour. Long text can scroll in one line. Buttons give frequent texts. **Recent** shows the last 20 texts that you sent, with their size and colours. |
-| Pixel | A pixel editor: 16 colours, pen, fill, erase. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. You draw on the preview. |
-| Emotes | 33 built-in pixel emotes in five groups: Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons. All are original designs. **Edit in Pixel** copies an emote to the pixel editor. **Add to Compose** adds it as a layer. |
-| Compose | Text, emotes and your drawing as layers on one screen. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. **To front** and **Delete** change the selected layer. The app makes one image from the layers. |
-| Sequence | Screens from the other tabs, one after the other: in order or random, with a hold time and a transition for each screen (Cut, Fade, Slide, Flip clock, Flip disc, Dissolve, Blinds). **Play** shows the sequence in the preview, with the transitions and the animations. **Previous**, **Pause** and **Next** control it. **Real times** uses the hold times; without it, each screen stays 2 s at most. **Full screen** shows the sequence as large as the phone allows (turn the phone for a larger picture); Back closes it. **Save** keeps it as a preset on the phone. The display cannot play sequences yet: see [docs/SEQUENCES.md](docs/SEQUENCES.md). |
-| Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
+The app has three pages. The bottom navigation selects them.
 
-- The preview shows the 800 × 480 screen of the display as the display shows it.
-- **Send to DoorMoji** sends the content of the open tab. The bar shows the progress.
-- **Settings**: the brightness of the display, the PIN of the display, the link (Bluetooth or simulator) and the
-  theme (Dark, Bright, Glass).
+### Screen
+
+Make one screen and send it. The preview at the top shows the 800 × 480 screen of the display as the display shows
+it. It stays at its place while you edit below it. Select one of four modes below the preview:
+
+| Mode | Function |
+| --- | --- |
+| Text | Text with a size from 24 to 400 pixels, a text colour and a background colour. A long text can scroll in one line. **Quick texts** gives the last 20 texts that you sent (with their size and colours) and frequent texts. |
+| Pixel | A pixel editor on the preview: 16 colours, pen, fill, erase, **Undo**. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. **Start from an emote**: 33 built-in pixel emotes in five groups (Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons). All are original designs. |
+| Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
+| Layers | Text, emotes and your drawing as layers on one screen. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. The app makes one image from the layers. |
+
+- **Send to DoorMoji** sends the screen in the preview. The bar at the top shows the progress.
+- **Add to sequence** adds the screen in the preview to the end of the sequence.
+- **Clear**, **Remove** and **Delete** ask for a second tap ("Confirm?").
+
+### Sequence
+
+Screens one after the other: in order or random, with a time and a transition for each screen (Cut, Fade, Slide,
+Flip clock, Flip disc, Dissolve, Blinds).
+
+- The preview plays the sequence with the transitions and the animations: Previous, Play or Pause, Next, Stop and
+  Full screen. Turn the phone for a larger picture. Back closes the full screen.
+- **Real times in the preview** uses the times of the screens. Without it, each screen stays 2 s at most.
+- **Presets** keeps sequences on the phone.
+- The display cannot play sequences yet: see [docs/SEQUENCES.md](docs/SEQUENCES.md).
+
+### Settings
+
+- The brightness of the display and a new PIN of the display.
+- The link (Bluetooth or simulator) and the theme (Dark, Bright, Glass).
 - **PIN** sets the PIN of the Settings page of the touch menu and of the web page of the display: 4 to 8 digits.
   The old PIN is not necessary, because only a paired phone can send it. The display keeps the PIN after a power
   cycle.
-- The app makes a large image smaller until it fits in the memory of the display (3 MB) and in one message (1 MB).
-  It does not enlarge small images: the display does that by whole numbers, so the pixels stay sharp.
+
+The app makes a large image smaller until it fits in the memory of the display (3 MB) and in one message (1 MB).
+It does not enlarge small images: the display does that by whole numbers, so the pixels stay sharp.
 
 ### First connection
 
@@ -58,7 +81,7 @@ computer. Only `src/android/` and `android/` are specific to Android.
 | `src/sequence.rs` | Sequences: the format of the presets, the order and the transitions |
 | `src/emotes.rs` | The built-in emotes and the 16 colours of the pixel editor |
 | `src/link.rs` | The link state; TCP to the simulator |
-| `src/ui/` | The interface. `theme.rs` holds the design tokens of OxideFPV. |
+| `src/ui/` | The interface: `mod.rs` (state, bar, navigation, Settings), `screen.rs` (Screen page), `sequence_page.rs` (Sequence page). `theme.rs` holds the design tokens and widgets of OxideFPV. |
 | `src/android/` | JNI, EGL and the render loop (from OxideFPV) |
 | `src/bin/desktop.rs` | The desktop test bench |
 | `android/` | The Java part: activity, Bluetooth LE (`Ble.java`), manifest, resources |

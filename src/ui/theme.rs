@@ -177,16 +177,29 @@ pub const CONTROL_HEIGHT: f32 = 40.0;
 pub const CHIP_HEIGHT: f32 = 22.0;
 /// Touch: a square button with a drawn symbol, 40 × 40 (OGC: 24).
 pub const ICON_BUTTON: f32 = 40.0;
-/// The settings panel, centred below the bar.
-pub const SETTINGS_WIDTH: f32 = 440.0;
+/// The bottom navigation: icon and label for each page.
+pub const NAV_HEIGHT: f32 = 56.0;
+/// From this content width, the stage (preview) is a column at the left of the editor.
+pub const WIDE_LAYOUT: f32 = 760.0;
+/// The maximum width of an editor column and of the Settings page.
+pub const PAGE_MAX: f32 = 560.0;
 /// The preview of the display (800 x 480) is never wider than this.
 pub const PREVIEW_MAX: f32 = 720.0;
 /// A colour swatch of the pixel editor.
 pub const SWATCH: f32 = 36.0;
-/// The touch area of the resize handle of a layer in the Compose tab.
+/// The touch area of the resize handle of a layer.
 pub const HANDLE: f32 = 40.0;
-/// The label keyline of the settings rows.
-pub const LABEL_COLUMN: f32 = 128.0;
+/// An emote in a gallery.
+pub const EMOTE_TILE: f32 = 64.0;
+/// The thumbnail of a screen in the sequence list, 5 : 3.
+pub const THUMB: Vec2 = Vec2::new(96.0, 58.0);
+/// A destructive button asks "Confirm?" for this time (s).
+pub const CONFIRM_TIME: f64 = 4.0;
+
+/// The fill of a button in its confirm step, with black text, in all themes (OGC).
+pub fn confirm_fill() -> Color32 {
+    hex(0xF0B24A)
+}
 
 const BOLD: &str = "bold";
 
@@ -352,23 +365,142 @@ pub fn primary(text: &str) -> egui::Button<'_> {
     egui::Button::new(RichText::new(text).color(on_command())).fill(command_fill())
 }
 
-/// The symbols of [`icon_button`], drawn as lines in a 16 × 16 area.
-#[derive(Clone, Copy)]
+/// The symbols of [`icon_button`] and of the navigation, drawn as lines in a 16 × 16 area.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Icon {
-    /// A filled circle: start a recording.
-    Record,
-    /// A filled square: stop the recording.
-    Stop,
-    /// Three lines: the settings.
-    Menu,
-    /// An X: close.
     Close,
+    Plus,
+    Undo,
+    Trash,
+    Up,
+    Down,
+    Play,
+    Pause,
+    Previous,
+    Next,
+    Stop,
+    /// Four corners: full screen.
+    Expand,
+    /// A screen frame: the Screen page.
+    Screen,
+    /// Two screen frames: the Sequence page.
+    Sequence,
+    /// Three sliders: the Settings page.
+    Settings,
 }
 
-/// A square button with a symbol. `name` is the accessible name.
+/// Draws `icon` centred in `rect` (16 × 16) in `color`.
+pub fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon, color: Color32) {
+    let a = egui::Rect::from_center_size(center, Vec2::splat(16.0));
+    let p = |x: f32, y: f32| a.min + Vec2::new(x, y);
+    let line = Stroke::new(2.0, color);
+    let lines = |pts: &[(f32, f32)]| {
+        painter.add(egui::Shape::line(pts.iter().map(|&(x, y)| p(x, y)).collect(), line));
+    };
+    let fill = |pts: &[(f32, f32)]| {
+        painter.add(egui::Shape::convex_polygon(
+            pts.iter().map(|&(x, y)| p(x, y)).collect(),
+            color,
+            Stroke::NONE,
+        ));
+    };
+    let frame = |x0: f32, y0: f32, x1: f32, y1: f32| {
+        painter.rect_stroke(
+            egui::Rect::from_min_max(p(x0, y0), p(x1, y1)),
+            1.0,
+            Stroke::new(1.5, color),
+            egui::StrokeKind::Middle,
+        );
+    };
+    match icon {
+        Icon::Close => {
+            lines(&[(2.0, 2.0), (14.0, 14.0)]);
+            lines(&[(14.0, 2.0), (2.0, 14.0)]);
+        }
+        Icon::Plus => {
+            lines(&[(8.0, 2.0), (8.0, 14.0)]);
+            lines(&[(2.0, 8.0), (14.0, 8.0)]);
+        }
+        Icon::Undo => {
+            lines(&[(13.0, 14.0), (13.0, 8.0), (11.0, 6.0), (3.0, 6.0)]);
+            lines(&[(6.0, 3.0), (3.0, 6.0), (6.0, 9.0)]);
+        }
+        Icon::Trash => {
+            lines(&[(2.0, 4.0), (14.0, 4.0)]);
+            lines(&[(6.0, 4.0), (6.0, 2.0), (10.0, 2.0), (10.0, 4.0)]);
+            lines(&[(4.0, 4.0), (5.0, 14.0), (11.0, 14.0), (12.0, 4.0)]);
+        }
+        Icon::Up => lines(&[(3.0, 11.0), (8.0, 5.0), (13.0, 11.0)]),
+        Icon::Down => lines(&[(3.0, 5.0), (8.0, 11.0), (13.0, 5.0)]),
+        Icon::Play => fill(&[(4.0, 2.0), (14.0, 8.0), (4.0, 14.0)]),
+        Icon::Pause => {
+            fill(&[(3.0, 2.0), (6.5, 2.0), (6.5, 14.0), (3.0, 14.0)]);
+            fill(&[(9.5, 2.0), (13.0, 2.0), (13.0, 14.0), (9.5, 14.0)]);
+        }
+        Icon::Previous => {
+            lines(&[(3.0, 2.0), (3.0, 14.0)]);
+            fill(&[(14.0, 2.0), (5.0, 8.0), (14.0, 14.0)]);
+        }
+        Icon::Next => {
+            lines(&[(13.0, 2.0), (13.0, 14.0)]);
+            fill(&[(2.0, 2.0), (11.0, 8.0), (2.0, 14.0)]);
+        }
+        Icon::Stop => fill(&[(3.0, 3.0), (13.0, 3.0), (13.0, 13.0), (3.0, 13.0)]),
+        Icon::Expand => {
+            lines(&[(1.0, 6.0), (1.0, 1.0), (6.0, 1.0)]);
+            lines(&[(10.0, 1.0), (15.0, 1.0), (15.0, 6.0)]);
+            lines(&[(15.0, 10.0), (15.0, 15.0), (10.0, 15.0)]);
+            lines(&[(6.0, 15.0), (1.0, 15.0), (1.0, 10.0)]);
+        }
+        Icon::Screen => {
+            frame(1.0, 3.0, 15.0, 12.0);
+            lines(&[(5.0, 15.0), (11.0, 15.0)]);
+        }
+        Icon::Sequence => {
+            frame(5.0, 1.0, 15.0, 8.0);
+            frame(1.0, 6.0, 11.0, 14.0);
+        }
+        Icon::Settings => {
+            for (y, x) in [(3.0, 11.0), (8.0, 5.0), (13.0, 9.0)] {
+                lines(&[(1.0, y), (15.0, y)]);
+                painter.circle(p(x, y), 2.5, surface(), Stroke::new(1.5, color));
+            }
+        }
+    }
+}
+
+/// A square button with a symbol. `name` is the accessible name and the tooltip.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, name: &str, tint: Option<Color32>) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_BUTTON), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
+    let v = ui.style().interact(&response);
+    ui.painter().rect(
+        rect,
+        radius_control(),
+        v.weak_bg_fill,
+        v.bg_stroke,
+        egui::StrokeKind::Inside,
+    );
+    let color = if ui.is_enabled() {
+        tint.unwrap_or(v.fg_stroke.color)
+    } else {
+        muted().gamma_multiply(0.5)
+    };
+    paint_icon(ui.painter(), rect.center(), icon, color);
+    response.on_hover_text(name)
+}
+
+/// A button with a symbol before its label.
+pub fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
+    let galley = egui::WidgetText::from(label).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Button,
+    );
+    let size = Vec2::new(SPACE_3 + 16.0 + SPACE_2 + galley.size().x + SPACE_4, CONTROL_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
     let v = ui.style().interact(&response);
     let painter = ui.painter();
     painter.rect(
@@ -378,28 +510,86 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, name: &str, tint: Option<Color
         v.bg_stroke,
         egui::StrokeKind::Inside,
     );
-    let color = tint.unwrap_or(v.fg_stroke.color);
-    let line = Stroke::new(2.0, color);
-    let a = egui::Rect::from_center_size(rect.center(), Vec2::splat(16.0));
-    let p = |x: f32, y: f32| a.min + Vec2::new(x, y);
-    match icon {
-        Icon::Record => {
-            painter.circle_filled(a.center(), 7.0, color);
-        }
-        Icon::Stop => {
-            painter.rect_filled(a.shrink(2.0), 1.0, color);
-        }
-        Icon::Menu => {
-            for y in [3.0, 8.0, 13.0] {
-                painter.line_segment([p(1.0, y), p(15.0, y)], line);
+    let color = if ui.is_enabled() { v.fg_stroke.color } else { muted() };
+    paint_icon(
+        painter,
+        egui::pos2(rect.left() + SPACE_3 + 8.0, rect.center().y),
+        icon,
+        color,
+    );
+    painter.galley(
+        egui::pos2(
+            rect.left() + SPACE_3 + 16.0 + SPACE_2,
+            rect.center().y - galley.size().y / 2.0,
+        ),
+        galley,
+        color,
+    );
+    response
+}
+
+/// One page of the bottom navigation. The selected page has its icon and label in `command` and a rust line at
+/// the top edge.
+pub fn nav_item(ui: &mut egui::Ui, width: f32, icon: Icon, label: &str, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, NAV_HEIGHT), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 0.0, palette().hover);
+    }
+    let color = if selected { command() } else { muted() };
+    if selected {
+        painter.rect_filled(
+            egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 3.0)),
+            0.0,
+            command_fill(),
+        );
+    }
+    paint_icon(painter, egui::pos2(rect.center().x, rect.top() + 18.0), icon, color);
+    painter.text(
+        egui::pos2(rect.center().x, rect.top() + 40.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(TYPE_CAPTION),
+        color,
+    );
+    response
+}
+
+/// Equal parts across the full width, one selected: the modes of a page.
+pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let mut changed = false;
+    let gap = SPACE_1;
+    let n = options.len() as f32;
+    let w = ((ui.available_width() - gap * (n - 1.0)) / n).floor();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = gap;
+        for &(v, label) in options {
+            let selected = *value == v;
+            let text = if selected {
+                RichText::new(label).color(on_command())
+            } else {
+                RichText::new(label)
+            };
+            let mut button = egui::Button::new(text).min_size(Vec2::new(w, CONTROL_HEIGHT));
+            if selected {
+                button = button.fill(command_fill());
+            }
+            let r = ui.add_sized([w, CONTROL_HEIGHT], button);
+            if r.clicked() && !selected {
+                *value = v;
+                changed = true;
             }
         }
-        Icon::Close => {
-            painter.line_segment([p(2.0, 2.0), p(14.0, 14.0)], line);
-            painter.line_segment([p(14.0, 2.0), p(2.0, 14.0)], line);
-        }
-    }
-    response
+    });
+    changed
+}
+
+/// A control with its label above it, as a caption.
+pub fn field<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(SPACE_1);
+    ui.label(RichText::new(label).size(TYPE_CAPTION).color(muted()));
+    add(ui)
 }
 
 /// A state annunciator: coloured text in a frame of the same colour, sized to its text.
