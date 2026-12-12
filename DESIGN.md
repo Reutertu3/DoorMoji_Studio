@@ -34,6 +34,7 @@ type scale, palettes. New tokens:
 | `WIDE_LAYOUT` | 760 | From this content width, the stage is a column (55 %, maximum `PREVIEW_MAX` + 2 `EDGE`) at the left. |
 | `PAGE_MAX` | 560 | The maximum width of an editor column and of the Settings page. |
 | `PREVIEW_MAX` | 720 | The maximum width of the preview. |
+| `STAGE_SHARE` | 0.45 | Above the editor, the stage takes this part of the free height at most. Thus the editor keeps room when the soft keyboard is open. |
 | `SWATCH` | 36 | A colour of the pixel editor. With 4 of spacing, a finger has 40. |
 | `EMOTE_TILE` | 64 | An emote in a gallery, 4 apart. |
 | `HANDLE` | 40 | The touch area of the resize handle of a layer. The handle shows as a 16 square. |
@@ -69,14 +70,14 @@ The OSD tokens and `RAIL_WIDTH` of OxideFPV are not used.
   - Screen: **Add to sequence** and the primary **Send to DoorMoji** in the rest of the width.
   - Sequence: the primary **Send sequence**, disabled until the firmware can play sequences, with a caption.
 - **Stage**: the preview, 5 : 3, at the full width (`PREVIEW_MAX` at most, and small enough that the controls below
-  it fit in a wide window). It shows the content as the display does: text in B612 Bold, indexed images enlarged
+  it fit in a wide window; above the editor, `STAGE_SHARE` of the free height at most). It shows the content as the display does: text in B612 Bold, indexed images enlarged
   by whole numbers.
 - **Screen page**: the stage, then the modes as `theme::tabs`: Text, Pixel, Image, Layers. The editor of the mode
   scrolls below.
   - Text: the text field; Quick texts (the sent texts with their style, then the presets); Style (size, text
     colour, background, scroll in one line). "Clear the sent texts" confirms.
   - Pixel: the preview is the drawing area with a light grid (white at 7 %). Tools (Pen, Fill, Erase) with Undo and
-    Clear (confirms) at the right; the 16 colours; Start from an emote (the gallery; an emote replaces the canvas);
+    Clear (confirms) at the right; the 16 colours; Start from an emote (the gallery: the groups as `theme::segmented` chips, then the emotes of one group; an emote replaces the canvas);
     Canvas (grid, "Use the pen colour as background").
   - Image: Choose an image (Android) or a path and Load (desktop, also drop a file); the result; Placement (Fit or
     Fill, background).

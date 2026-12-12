@@ -185,6 +185,9 @@ pub const WIDE_LAYOUT: f32 = 760.0;
 pub const PAGE_MAX: f32 = 560.0;
 /// The preview of the display (800 x 480) is never wider than this.
 pub const PREVIEW_MAX: f32 = 720.0;
+/// Above the editor, the stage takes this part of the free height at most. With the soft keyboard open, the editor
+/// keeps room to show the text field.
+pub const STAGE_SHARE: f32 = 0.45;
 /// A colour swatch of the pixel editor.
 pub const SWATCH: f32 = 36.0;
 /// The touch area of the resize handle of a layer.

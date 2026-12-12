@@ -235,9 +235,9 @@ pub fn run(mut studio: Studio, rx: Receiver<Msg>, actions: impl Fn(Action), keyb
         for a in pending {
             actions(a);
         }
-        // A text field has the focus: the soft keyboard shows.
-        let wants = output.platform_output.ime.is_some();
-        if wants != keyboard_shown {
+        // A text field has the focus: the soft keyboard shows. A tap shows it again after the user closed it.
+        let wants = ctx.text_edit_focused() || output.platform_output.ime.is_some();
+        if wants != keyboard_shown || (wants && ctx.input(|i| i.pointer.any_click())) {
             keyboard_shown = wants;
             keyboard(wants);
         }

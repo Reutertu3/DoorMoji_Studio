@@ -12,6 +12,8 @@ static FONT: &[u8] = include_bytes!("../assets/fonts/B612-Bold.ttf");
 
 /// Largest cell of a pixel layer: a 16 x 16 emote fills the height of the screen.
 pub const MAX_SCALE: u16 = 30;
+/// The largest side of a sprite: each OpenGL ES 3 device can make textures of this size.
+pub const MAX_SIDE: usize = 2048;
 /// Coverage steps of the text edge: few colours, so the palette stays exact.
 const EDGE_STEPS: f32 = 7.0;
 
@@ -151,6 +153,8 @@ fn text_sprite(text: &str, size: u16, color: Rgb, wrap: Option<f32>) -> Sprite {
     }
     let (x0, y0) = (x0.floor(), y0.floor());
     let (w, h) = ((x1 - x0).ceil() as usize, (y1 - y0).ceil() as usize);
+    // A larger texture stops egui, and the screen shows only 800 x 480.
+    let (w, h) = (w.min(MAX_SIDE), h.min(MAX_SIDE));
     if w == 0 || h == 0 {
         return empty;
     }
@@ -225,6 +229,12 @@ mod tests {
 
     fn at(im: &Image, x: usize, y: usize) -> Rgb {
         im.palette[usize::from(im.frames[0].1[y * usize::from(im.width) + x])]
+    }
+
+    #[test]
+    fn long_text_stays_a_texture() {
+        let s = text_sprite(&"Back in five minutes ".repeat(10), 480, [255; 3], None);
+        assert_eq!((s.w, s.rgba.len()), (MAX_SIDE, s.w * s.h));
     }
 
     #[test]

@@ -199,6 +199,8 @@ pub struct Studio {
     /// The message of the layers and the layers that it shows. It is made again only when no pointer is down.
     composed: Option<Composed>,
     picking_emote: bool,
+    /// The group that the emote gallery shows.
+    emote_group: &'static str,
 
     seq: Vec<SeqItem>,
     seq_random: bool,
@@ -281,6 +283,7 @@ impl Studio {
             compose_bg: Color32::from_rgb(0x10, 0x10, 0x0C),
             composed: None,
             picking_emote: false,
+            emote_group: crate::emotes::EMOTES[0].group,
             seq: Vec::new(),
             seq_random: false,
             seq_name: String::new(),
@@ -322,13 +325,18 @@ impl Studio {
         true
     }
 
-    /// The desktop test bench: opens a view by name (text, pixel, image, layers, sequence, settings), for
+    /// The desktop test bench: opens a view by name (text, pixel, image, layers, emotes, sequence, settings), for
     /// screenshots.
     pub fn bench_view(&mut self, view: &str) {
         self.page = Page::Screen;
         match view {
             "pixel" => self.mode = Mode::Pixel,
             "image" => self.mode = Mode::Image,
+            "emotes" => {
+                self.mode = Mode::Layers;
+                self.picking_emote = true;
+                self.emote_group = "Food & drinks";
+            }
             "layers" => {
                 self.mode = Mode::Layers;
                 if self.layers.is_empty() {
@@ -787,6 +795,46 @@ fn save_history(path: &std::path::Path, history: &[Vec<u8>]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui::{Pos2, Rect, pos2};
+
+    #[test]
+    fn a_tap_selects_a_layer() {
+        let path = std::env::temp_dir().join(format!("doormoji-tap-{}", std::process::id()));
+        let mut studio = Studio::new(Arc::new(Shared::default()), path, false, "");
+        studio.bench_view("layers");
+        studio.selected = None;
+        let ctx = egui::Context::default();
+        // The emote layer is in the middle of the preview of a 420 x 860 phone.
+        let at = pos2(210.0, 205.0);
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let frames = [
+            vec![egui::Event::PointerMoved(at)],
+            vec![],
+            vec![],
+            vec![press(true)],
+            vec![press(false)],
+            vec![],
+        ];
+        for (i, events) in frames.into_iter().enumerate() {
+            let raw = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(420.0, 860.0))),
+                time: Some(i as f64 * 0.05),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |ui| {
+                studio.show(ui);
+            })
+            .textures_delta
+            .clear();
+        }
+        assert_eq!(studio.selected, Some(1));
+    }
 
     #[test]
     fn flood_fills_only_the_connected_area() {

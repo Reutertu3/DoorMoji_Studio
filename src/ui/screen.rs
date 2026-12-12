@@ -78,9 +78,12 @@ impl Studio {
                 .exact_size(w)
                 .resizable(false)
                 .frame(frame)
-                .show(ui, |ui| self.stage(ui));
+                .show(ui, |ui| self.stage(ui, f32::INFINITY));
         } else {
-            egui::Panel::top("stage").frame(frame).show(ui, |ui| self.stage(ui));
+            let max_h = theme::STAGE_SHARE * ui.available_height();
+            egui::Panel::top("stage")
+                .frame(frame)
+                .show(ui, |ui| self.stage(ui, max_h));
         }
         egui::CentralPanel::default()
             .frame(frame.inner_margin(egui::Margin {
@@ -105,15 +108,16 @@ impl Studio {
     }
 
     /// The preview and the modes below it. The preview keeps its place while the editor scrolls.
-    fn stage(&mut self, ui: &mut egui::Ui) {
+    fn stage(&mut self, ui: &mut egui::Ui, max_h: f32) {
         ui.vertical_centered(|ui| {
             let ratio = proto::HEIGHT as f32 / proto::WIDTH as f32;
             let below = theme::SPACE_3 + theme::CONTROL_HEIGHT;
             let mut w = ui.available_width().min(theme::PREVIEW_MAX);
-            if ui.available_height().is_finite() && ui.available_height() > below {
-                w = w.min((ui.available_height() - below) / ratio);
+            let h = ui.available_height().min(max_h);
+            if h.is_finite() && h > below {
+                w = w.min((h - below) / ratio);
             }
-            ui.set_max_width(w);
+            ui.set_max_width(ui.available_width().min(theme::PREVIEW_MAX));
             self.preview(ui, w);
             ui.add_space(theme::SPACE_3);
             let modes = [
@@ -454,7 +458,7 @@ impl Studio {
         ui.label(theme::caption(
             "An emote replaces the canvas. Undo brings your drawing back.",
         ));
-        if let Some(i) = emote_gallery(ui) {
+        if let Some(i) = emote_gallery(ui, &mut self.emote_group) {
             self.push_undo();
             self.grid = (emotes::SIZE, emotes::SIZE);
             self.pixels = EMOTES[i].pixels();
@@ -580,7 +584,7 @@ impl Studio {
         });
         if self.picking_emote {
             ui.label(theme::caption("Tap an emote to add it."));
-            if let Some(i) = emote_gallery(ui) {
+            if let Some(i) = emote_gallery(ui, &mut self.emote_group) {
                 self.add_layer(emote_kind(i));
                 self.picking_emote = false;
             }
@@ -663,7 +667,11 @@ impl Studio {
 
     /// Makes the message again after a change, but not while a finger moves a layer or a slider.
     pub(super) fn refresh_composed(&mut self, ctx: &egui::Context) {
-        if self.mode != Mode::Layers || self.layers.is_empty() || ctx.input(|i| i.pointer.any_down()) {
+        if self.mode != Mode::Layers
+            || self.layers.is_empty()
+            || ctx.input(|i| i.pointer.any_down())
+            || ctx.text_edit_focused()
+        {
             return;
         }
         let layers: Vec<Layer> = self.layers.iter().map(|p| p.layer.clone()).collect();
@@ -704,7 +712,8 @@ impl Studio {
         };
 
         if (response.drag_started() || response.clicked())
-            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            // On the frame of a tap, egui has already cleared the press origin.
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin()).or(response.interact_pointer_pos())
         {
             let sel = self.selected.and_then(|i| self.layers.get(i));
             if response.drag_started()
@@ -779,50 +788,46 @@ impl Studio {
     }
 }
 
-/// The emotes in their groups. Returns the emote that was tapped.
-fn emote_gallery(ui: &mut egui::Ui) -> Option<usize> {
+/// The group chips and the emotes of the selected group. Returns the emote that was tapped.
+fn emote_gallery(ui: &mut egui::Ui, group: &mut &'static str) -> Option<usize> {
     let mut picked = None;
-    let mut start = 0;
-    // EMOTES keeps the emotes of a group together: a heading at each change of group.
-    while start < EMOTES.len() {
-        let group = EMOTES[start].group;
-        let end = EMOTES[start..]
-            .iter()
-            .position(|e| e.group != group)
-            .map_or(EMOTES.len(), |n| start + n);
-        ui.add_space(theme::SPACE_1);
-        ui.label(theme::caption(group));
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = Vec2::splat(theme::SPACE_1);
-            for (i, e) in EMOTES.iter().enumerate().take(end).skip(start) {
-                let (rect, r) = ui.allocate_exact_size(Vec2::splat(theme::EMOTE_TILE), Sense::click());
-                let r = r.on_hover_text(e.name);
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, e.name));
-                ui.painter()
-                    .rect_filled(rect, theme::radius_control(), color(PALETTE[0]));
-                indexed(
-                    &ui.painter_at(rect),
-                    rect.shrink(6.0),
-                    emotes::SIZE,
-                    emotes::SIZE,
-                    &e.pixels(),
-                    &PALETTE,
-                    PALETTE[0],
-                );
-                let stroke = if r.hovered() {
-                    Stroke::new(1.0, theme::text())
-                } else {
-                    Stroke::new(1.0, theme::hairline())
-                };
-                ui.painter()
-                    .rect_stroke(rect, theme::radius_control(), stroke, egui::StrokeKind::Inside);
-                if r.clicked() {
-                    picked = Some(i);
+    let mut groups: Vec<(&str, &str)> = Vec::new();
+    for e in EMOTES {
+        if groups.last().is_none_or(|g| g.0 != e.group) {
+            groups.push((e.group, e.group));
+        }
+    }
+    theme::segmented(ui, group, &groups);
+    ui.add_space(theme::SPACE_2);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(theme::SPACE_1);
+        for (i, e) in EMOTES.iter().enumerate().filter(|(_, e)| e.group == *group) {
+            let (rect, r) = ui.allocate_exact_size(Vec2::splat(theme::EMOTE_TILE), Sense::click());
+            let r = r.on_hover_text(e.name);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, e.name));
+            ui.painter()
+                .rect_filled(rect, theme::radius_control(), color(PALETTE[0]));
+            let cell = (rect.width() - 2.0 * theme::SPACE_2) / emotes::SIZE as f32;
+            let origin = rect.min + Vec2::splat(theme::SPACE_2);
+            for (j, &c) in e.pixels().iter().enumerate() {
+                if c != 0 {
+                    let at = origin + vec2((j % emotes::SIZE) as f32, (j / emotes::SIZE) as f32) * cell;
+                    let px = Rect::from_min_size(at, Vec2::splat(cell));
+                    ui.painter().rect_filled(px, 0.0, color(PALETTE[usize::from(c)]));
                 }
             }
-        });
-        start = end;
-    }
+            let stroke = if r.hovered() {
+                Stroke::new(1.0, theme::text())
+            } else {
+                Stroke::new(1.0, theme::hairline())
+            };
+            ui.painter()
+                .rect_stroke(rect, theme::radius_control(), stroke, egui::StrokeKind::Inside);
+            if r.clicked() {
+                picked = Some(i);
+            }
+        }
+    });
     picked
 }
 

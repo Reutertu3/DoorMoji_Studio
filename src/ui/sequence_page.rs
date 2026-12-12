@@ -251,11 +251,12 @@ impl Studio {
                 .exact_size(w)
                 .resizable(false)
                 .frame(frame)
-                .show(ui, |ui| self.sequence_stage(ui));
+                .show(ui, |ui| self.sequence_stage(ui, f32::INFINITY));
         } else {
+            let max_h = theme::STAGE_SHARE * ui.available_height();
             egui::Panel::top("seq-stage")
                 .frame(frame)
-                .show(ui, |ui| self.sequence_stage(ui));
+                .show(ui, |ui| self.sequence_stage(ui, max_h));
         }
         egui::CentralPanel::default()
             .frame(frame.inner_margin(egui::Margin {
@@ -274,15 +275,16 @@ impl Studio {
             });
     }
 
-    fn sequence_stage(&mut self, ui: &mut egui::Ui) {
+    fn sequence_stage(&mut self, ui: &mut egui::Ui, max_h: f32) {
         ui.vertical_centered(|ui| {
             let ratio = proto::HEIGHT as f32 / proto::WIDTH as f32;
             let below = theme::ICON_BUTTON + 8.0 + 3.0 * theme::SPACE_2 + theme::TYPE_CAPTION;
             let mut w = ui.available_width().min(theme::PREVIEW_MAX);
-            if ui.available_height().is_finite() && ui.available_height() > below {
-                w = w.min((ui.available_height() - below) / ratio);
+            let h = ui.available_height().min(max_h);
+            if h.is_finite() && h > below {
+                w = w.min((h - below) / ratio);
             }
-            ui.set_max_width(w);
+            ui.set_max_width(ui.available_width().min(theme::PREVIEW_MAX));
             let (rect, _) = ui.allocate_exact_size(vec2(w, w * ratio), Sense::hover());
             self.draw_sequence(ui, &ui.painter_at(rect), rect);
             ui.painter()

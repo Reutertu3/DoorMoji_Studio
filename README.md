@@ -29,9 +29,9 @@ it. It stays at its place while you edit below it. Select one of four modes belo
 | Mode | Function |
 | --- | --- |
 | Text | Text with a size from 24 to 400 pixels, a text colour and a background colour. A long text can scroll in one line. **Quick texts** gives the last 20 texts that you sent (with their size and colours) and frequent texts. |
-| Pixel | A pixel editor on the preview: 16 colours, pen, fill, erase, **Undo**. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. **Start from an emote**: 33 built-in pixel emotes in five groups (Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons). All are original designs. |
+| Pixel | A pixel editor on the preview: 16 colours, pen, fill, erase, **Undo**. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. **Start from an emote**: 119 built-in pixel emotes in 11 groups (Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons, Food & drinks, Flags, Pop culture, Animals, Weather, Signs). Tap a group to show its emotes. All are original designs; the flags show the national flags. |
 | Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
-| Layers | Text, emotes and your drawing as layers on one screen. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. The app makes one image from the layers. |
+| Layers | Text, emotes and your drawing as layers on one screen. Tap a layer to select it. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. The app makes one image from the layers. |
 
 - **Send to DoorMoji** sends the screen in the preview. The bar at the top shows the progress.
 - **Add to sequence** adds the screen in the preview to the end of the sequence.
