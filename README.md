@@ -21,13 +21,16 @@ The screenshots come from the desktop test bench, connected to the DoorMoji simu
 | --- | --- |
 | Text | Text with a size from 24 to 400 pixels, a text colour and a background colour. Long text can scroll in one line. Buttons give frequent texts. |
 | Pixel | A pixel editor: 16 colours, pen, fill, erase. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. You draw on the preview. |
-| Emotes | Built-in pixel emotes. **Edit in Pixel** copies an emote to the pixel editor. |
+| Emotes | 33 built-in pixel emotes in five groups: Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons. All are original designs. **Edit in Pixel** copies an emote to the pixel editor. |
 | Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
 
 - The preview shows the 800 × 480 screen of the display as the display shows it.
 - **Send to DoorMoji** sends the content of the open tab. The bar shows the progress.
-- **Settings**: the brightness of the display, the link (Bluetooth or simulator) and the theme (Dark, Bright,
-  Glass).
+- **Settings**: the brightness of the display, the PIN of the display, the link (Bluetooth or simulator) and the
+  theme (Dark, Bright, Glass).
+- **PIN** sets the PIN of the Settings page of the touch menu and of the web page of the display: 4 to 8 digits.
+  The old PIN is not necessary, because only a paired phone can send it. The display keeps the PIN after a power
+  cycle.
 - The app makes a large image smaller until it fits in the memory of the display (3 MB) and in one message (1 MB).
   It does not enlarge small images: the display does that by whole numbers, so the pixels stay sharp.
 

@@ -20,7 +20,7 @@ fn wait(shared: &Shared, f: impl Fn(&doormojistudio::link::State) -> bool) {
 }
 
 fn send(shared: &Arc<Shared>, name: &str, data: Vec<u8>) {
-    assert!(shared.begin_send(data.len()));
+    assert!(shared.begin_send(&data));
     shared.tcp_send(data);
     wait(shared, |s| s.sending.is_none());
     let message = shared.state().message.clone();
@@ -39,6 +39,7 @@ fn simulator_shows_all_kinds() {
     wait(&shared, |s| s.conn == Conn::Ready);
 
     send(&shared, "brightness", proto::brightness(255));
+    send(&shared, "pin", proto::pin("2580").expect("valid PIN"));
     let text = proto::Text {
         text: "Bitte nicht stören",
         fg: [255, 214, 10],
@@ -73,7 +74,7 @@ fn simulator_shows_all_kinds() {
     let mut bad = proto::text(&text);
     let n = bad.len();
     bad[n - 1] ^= 0xFF;
-    assert!(shared.begin_send(bad.len()));
+    assert!(shared.begin_send(&bad));
     shared.tcp_send(bad);
     wait(&shared, |s| s.sending.is_none());
     assert_eq!(shared.state().message.clone().map(|m| m.0), Some(false));

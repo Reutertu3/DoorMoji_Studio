@@ -30,6 +30,8 @@ pub struct State {
     pub sending: Option<(usize, usize, Instant)>,
     /// The last result: success and the text for the user.
     pub message: Option<(bool, String)>,
+    /// The type of the message that goes out (or went out last): the text of the result depends on it.
+    pub kind: u8,
 }
 
 #[derive(Default)]
@@ -89,17 +91,18 @@ impl Shared {
             log::info!("display: {r:?}");
             self.update(|s| {
                 s.sending = None;
-                s.message = Some((r == Status::Ok, r.text()));
+                s.message = Some((r == Status::Ok, r.text(s.kind)));
             });
         }
     }
 
-    /// Marks the start of a send. False when a send is still open.
-    pub fn begin_send(&self, total: usize) -> bool {
+    /// Marks the start of the send of one frame. False when a send is still open.
+    pub fn begin_send(&self, frame: &[u8]) -> bool {
         let mut ok = false;
         self.update(|s| {
             if s.conn == Conn::Ready && s.sending.is_none() {
-                s.sending = Some((0, total, Instant::now()));
+                s.sending = Some((0, frame.len(), Instant::now()));
+                s.kind = frame.get(2).copied().unwrap_or(0);
                 s.message = None;
                 ok = true;
             }

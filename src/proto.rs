@@ -12,6 +12,7 @@ pub const MAX_DECODED: usize = 3 * 1024 * 1024;
 pub const TEXT: u8 = 0x01;
 pub const IMAGE: u8 = 0x02;
 pub const BRIGHTNESS: u8 = 0x03;
+pub const PIN: u8 = 0x04;
 pub const RESULT: u8 = 0x80;
 
 pub fn crc32(data: &[u8]) -> u32 {
@@ -130,6 +131,14 @@ pub fn brightness(level: u8) -> Vec<u8> {
     frame(BRIGHTNESS, &[level])
 }
 
+/// Shortest and longest PIN of the menu of the display (`DM_PIN_MIN`, `DM_PIN_MAX` in `config.h`).
+pub const PIN_LEN: std::ops::RangeInclusive<usize> = 4..=8;
+
+/// A new PIN for the Settings page of the touch menu and the web page: 4 to 8 digits. None for any other text.
+pub fn pin(pin: &str) -> Option<Vec<u8>> {
+    (PIN_LEN.contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())).then(|| frame(PIN, pin.as_bytes()))
+}
+
 /// The answer of the display to one message.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
@@ -155,8 +164,12 @@ impl Status {
         }
     }
 
-    pub fn text(self) -> String {
+    /// The text for the user. kind: the type of the message that the status answers.
+    pub fn text(self, kind: u8) -> String {
         match self {
+            Status::Ok if kind == BRIGHTNESS => "The brightness is set.".into(),
+            Status::Ok if kind == PIN => "The PIN of the DoorMoji is changed.".into(),
+            Status::Format if kind == PIN => "The DoorMoji refused the PIN. Use 4 to 8 digits.".into(),
             Status::Ok => "Shown on the DoorMoji.".into(),
             Status::Crc => "Transfer error. Send again.".into(),
             Status::Format => "The DoorMoji cannot read this message. Update the firmware.".into(),
@@ -216,6 +229,17 @@ impl ResultReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pin_frame() {
+        let f = pin("2580").expect("valid");
+        assert_eq!(&f[..7], &[b'D', b'M', PIN, 4, 0, 0, 0]);
+        assert_eq!(&f[7..11], b"2580");
+        assert!(pin("12345678").is_some());
+        for bad in ["123", "123456789", "12a4", "", "١٢٣٤"] {
+            assert!(pin(bad).is_none(), "{bad}");
+        }
+    }
 
     #[test]
     fn crc_check_value() {

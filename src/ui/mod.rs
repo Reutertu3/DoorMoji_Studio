@@ -137,6 +137,7 @@ pub struct Studio {
     fit: Fit,
     image_bg: Color32,
     path: String,
+    new_pin: String,
 }
 
 fn rgb(c: Color32) -> Rgb {
@@ -192,6 +193,7 @@ impl Studio {
             fit: Fit::Fit,
             image_bg: Color32::BLACK,
             path: String::new(),
+            new_pin: String::new(),
         }
     }
 
@@ -245,7 +247,7 @@ impl Studio {
     }
 
     fn send(&mut self, data: Vec<u8>, actions: &mut Vec<Action>) {
-        if !self.shared.begin_send(data.len()) {
+        if !self.shared.begin_send(&data) {
             return;
         }
         match self.settings.transport {
@@ -651,8 +653,32 @@ impl Studio {
     }
 
     fn emote_picker(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(EMOTES[self.emote].name).strong());
+            if ui.button("Edit in Pixel").clicked() {
+                self.grid = (emotes::SIZE, emotes::SIZE);
+                self.pixels = EMOTES[self.emote].pixels();
+                self.pixel_bg = 0;
+                self.tab = Tab::Pixel;
+            }
+        });
+        // EMOTES keeps the emotes of a group together: a heading at each change of group.
+        let mut start = 0;
+        while start < EMOTES.len() {
+            let group = EMOTES[start].group;
+            let end = EMOTES[start..]
+                .iter()
+                .position(|e| e.group != group)
+                .map_or(EMOTES.len(), |n| start + n);
+            ui.label(theme::caption(group));
+            self.emote_grid(ui, start..end);
+            start = end;
+        }
+    }
+
+    fn emote_grid(&mut self, ui: &mut egui::Ui, range: std::ops::Range<usize>) {
         ui.horizontal_wrapped(|ui| {
-            for (i, e) in EMOTES.iter().enumerate() {
+            for (i, e) in EMOTES.iter().enumerate().take(range.end).skip(range.start) {
                 let (rect, r) = ui.allocate_exact_size(Vec2::splat(72.0), Sense::click());
                 let r = r.on_hover_text(e.name);
                 r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, e.name));
@@ -677,15 +703,6 @@ impl Studio {
                 if r.clicked() {
                     self.emote = i;
                 }
-            }
-        });
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(EMOTES[self.emote].name).strong());
-            if ui.button("Edit in Pixel").clicked() {
-                self.grid = (emotes::SIZE, emotes::SIZE);
-                self.pixels = EMOTES[self.emote].pixels();
-                self.pixel_bg = 0;
-                self.tab = Tab::Pixel;
             }
         });
     }
@@ -760,6 +777,26 @@ impl Studio {
                         self.send(proto::brightness(self.settings.brightness), actions);
                     }
                 });
+                row(ui, "PIN", |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.new_pin)
+                            .password(true)
+                            .char_limit(*proto::PIN_LEN.end())
+                            .hint_text("New PIN")
+                            .desired_width((ui.available_width() - 72.0).max(80.0)),
+                    );
+                    let frame = proto::pin(&self.new_pin);
+                    let ready = self.shared.state().conn == Conn::Ready;
+                    let set = ui.add_enabled(ready && frame.is_some(), egui::Button::new("Set"));
+                    if let (true, Some(f)) = (set.clicked(), frame) {
+                        self.new_pin.clear();
+                        self.send(f, actions);
+                    }
+                });
+                ui.label(theme::caption(
+                    "The PIN of the Settings page of the touch menu and of the web page of the DoorMoji: 4 to 8 digits. \
+                     The old PIN is not necessary.",
+                ));
                 theme::section(ui, "Connection");
                 if self.bluetooth {
                     row(ui, "Link", |ui| {
