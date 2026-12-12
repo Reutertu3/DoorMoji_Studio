@@ -15,6 +15,7 @@ use crate::link::{Conn, Shared};
 use crate::media::{self, Fit, Loaded};
 use crate::proto::{self, Image, Rgb};
 use crate::scene::{self, Kind, Layer};
+use crate::sequence::{self, Decoded, Player, Sequence, Step, Transition, View};
 use theme::{Icon, Look};
 
 /// What the platform does for the interface.
@@ -91,6 +92,36 @@ enum Tab {
     Emotes,
     Image,
     Compose,
+    Sequence,
+}
+
+/// The thumbnails of the steps.
+const THUMB: (u32, u32) = (160, 96);
+const HISTORY_MAX: usize = 20;
+/// Rendered screens that the sequence preview keeps (an animation needs one per frame).
+const SEQ_CACHE: usize = 6;
+
+/// A step of the sequence, its thumbnail and its decoded content (None in the option: damaged payload).
+struct SeqItem {
+    step: Step,
+    thumb: Option<TextureHandle>,
+    decoded: Option<Option<Arc<Decoded>>>,
+}
+
+impl SeqItem {
+    fn new(step: Step) -> Self {
+        SeqItem {
+            step,
+            thumb: None,
+            decoded: None,
+        }
+    }
+}
+
+impl AsRef<Step> for SeqItem {
+    fn as_ref(&self) -> &Step {
+        &self.step
+    }
 }
 
 /// A layer of the Compose tab and its texture for the preview, made from `kind`.
@@ -174,6 +205,25 @@ pub struct Studio {
     compose_bg: Color32,
     /// The message of the Compose tab and the layers that it shows. It is made again only when no pointer is down.
     composed: Option<Composed>,
+
+    /// TEXT payloads, the newest first.
+    history: Vec<Vec<u8>>,
+    seq: Vec<SeqItem>,
+    seq_random: bool,
+    seq_name: String,
+    seq_selected: Option<usize>,
+    seq_play: Option<Player>,
+    /// The picture of the sequence preview, and the step and frame in it (None: a transition).
+    seq_tex: Option<TextureHandle>,
+    seq_shown: Option<(usize, usize)>,
+    seq_cache: Vec<((usize, usize), Arc<image::RgbaImage>)>,
+    /// The progress text and the part of the hold time, while the preview plays.
+    seq_status: Option<(String, f32)>,
+    /// Real hold times in the preview; else each screen 2 s at most.
+    seq_real: bool,
+    seq_full: bool,
+    seq_error: Option<String>,
+    presets: Vec<String>,
 }
 
 fn rgb(c: Color32) -> Rgb {
@@ -202,7 +252,7 @@ impl Studio {
         if !bluetooth {
             settings.transport = Transport::Simulator;
         }
-        Studio {
+        let mut studio = Studio {
             shared,
             settings,
             settings_path,
@@ -235,11 +285,40 @@ impl Studio {
             drag: None,
             compose_bg: Color32::from_rgb(0x10, 0x10, 0x0C),
             composed: None,
-        }
+            history: Vec::new(),
+            seq: Vec::new(),
+            seq_random: false,
+            seq_name: String::new(),
+            seq_selected: None,
+            seq_play: None,
+            seq_tex: None,
+            seq_shown: None,
+            seq_cache: Vec::new(),
+            seq_status: None,
+            seq_real: false,
+            seq_full: false,
+            seq_error: None,
+            presets: Vec::new(),
+        };
+        studio.history = load_history(&studio.history_path());
+        studio.presets = list_presets(&studio.presets_dir());
+        studio
+    }
+
+    fn history_path(&self) -> PathBuf {
+        self.settings_path.with_file_name("history.bin")
+    }
+
+    fn presets_dir(&self) -> PathBuf {
+        self.settings_path.with_file_name("presets")
     }
 
     /// Back key: true when it closed something.
     pub fn back(&mut self) -> bool {
+        if self.seq_full {
+            self.seq_full = false;
+            return true;
+        }
         std::mem::take(&mut self.settings_open)
     }
 
@@ -265,8 +344,19 @@ impl Studio {
     }
 
     fn message(&self) -> Option<Result<Vec<u8>, String>> {
-        let image = |im: Image| proto::image(&im).map_err(|e| format!("{e:?}"));
         match self.tab {
+            Tab::Compose if !self.layers.is_empty() => self.composed.as_ref().map(|(_, _, m)| m.clone()),
+            Tab::Sequence if !self.seq.is_empty() => Some(Err(
+                "The DoorMoji firmware cannot play sequences yet. Save the sequence as a preset.".into(),
+            )),
+            tab => self.frame_for(tab),
+        }
+    }
+
+    /// The frame for the content of a tab. Compose draws the layers again (not the cached message).
+    fn frame_for(&self, tab: Tab) -> Option<Result<Vec<u8>, String>> {
+        let image = |im: Image| proto::image(&im).map_err(|e| format!("{e:?}"));
+        match tab {
             Tab::Text if !self.text.trim().is_empty() => Some(Ok(proto::text(&proto::Text {
                 text: &self.text,
                 fg: rgb(self.fg),
@@ -283,7 +373,10 @@ impl Studio {
             })),
             Tab::Emotes => Some(image(EMOTES[self.emote].image())),
             Tab::Image => self.picked.as_ref().map(|l| Ok(l.message.clone())),
-            Tab::Compose if !self.layers.is_empty() => self.composed.as_ref().map(|(_, _, m)| m.clone()),
+            Tab::Compose if !self.layers.is_empty() => {
+                let layers: Vec<Layer> = self.layers.iter().map(|p| p.layer.clone()).collect();
+                Some(image(scene::render(&layers, rgb(self.compose_bg))))
+            }
             _ => None,
         }
     }
@@ -354,6 +447,11 @@ impl Studio {
         }
 
         self.refresh_composed(ctx);
+        if self.seq_full && self.tab == Tab::Sequence && !self.seq.is_empty() {
+            self.sequence_full_screen(ui);
+            return actions;
+        }
+        self.seq_full = false;
         self.bar(ui, &mut actions);
         self.bottom(ui, &mut actions);
         egui::CentralPanel::default()
@@ -373,6 +471,7 @@ impl Studio {
                                 (Tab::Emotes, "Emotes"),
                                 (Tab::Image, "Image"),
                                 (Tab::Compose, "Compose"),
+                                (Tab::Sequence, "Sequence"),
                             ],
                         );
                     });
@@ -385,6 +484,7 @@ impl Studio {
                             Tab::Emotes => self.emote_picker(ui),
                             Tab::Image => self.image_picker(ui, &mut actions),
                             Tab::Compose => self.compose_editor(ui),
+                            Tab::Sequence => self.sequence_editor(ui),
                         }
                     });
                 });
@@ -468,6 +568,9 @@ impl Studio {
                     if b.clicked()
                         && let Some(Ok(data)) = msg
                     {
+                        if self.tab == Tab::Text {
+                            self.remember_text(&data);
+                        }
                         self.send(data, actions);
                     }
                     if !ready {
@@ -558,6 +661,7 @@ impl Studio {
                 );
             }
             Tab::Compose => self.compose_preview(ui, &painter, rect, &response),
+            Tab::Sequence => self.draw_sequence(ui, &painter, rect),
             Tab::Image => {
                 painter.rect_filled(rect, 0.0, self.image_bg);
                 if let Some(l) = &self.picked
@@ -619,6 +723,35 @@ impl Studio {
                 }
             }
         });
+        if !self.history.is_empty() {
+            ui.horizontal(|ui| {
+                ui.label(theme::caption("Recent"));
+                if ui.small_button("Clear").clicked() {
+                    self.history.clear();
+                    save_history(&self.history_path(), &self.history);
+                }
+            });
+            let mut pick = None;
+            ui.horizontal_wrapped(|ui| {
+                for (i, p) in self.history.iter().enumerate() {
+                    let Some(t) = proto::parse_text(p) else { continue };
+                    let mut label: String = t.text.lines().next().unwrap_or_default().chars().take(24).collect();
+                    if label.len() < t.text.len() {
+                        label.push('…');
+                    }
+                    if ui.button(label).clicked() {
+                        pick = Some(i);
+                    }
+                }
+            });
+            if let Some(t) = pick.and_then(|i| proto::parse_text(&self.history[i])) {
+                self.text = t.text;
+                self.fg = color(t.fg);
+                self.bg = color(t.bg);
+                self.text_size = t.size.clamp(24, 400);
+                self.scroll = t.scroll;
+            }
+        }
         row(ui, "Size", |ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 96.0).max(80.0);
             ui.add(egui::Slider::new(&mut self.text_size, 24..=400).suffix(" px"));
@@ -961,6 +1094,405 @@ impl Studio {
         });
     }
 
+    /// A sent TEXT goes to the front of the history; an equal older entry goes away.
+    fn remember_text(&mut self, frame: &[u8]) {
+        let Some((proto::TEXT, p)) = proto::unframe(frame) else {
+            return;
+        };
+        self.history.retain(|h| h != p);
+        self.history.insert(0, p.to_vec());
+        self.history.truncate(HISTORY_MAX);
+        save_history(&self.history_path(), &self.history);
+    }
+
+    fn add_step(&mut self, tab: Tab, label: &str) {
+        self.seq_error = None;
+        let frame = match self.frame_for(tab) {
+            Some(Ok(f)) => f,
+            Some(Err(e)) => return self.seq_error = Some(e),
+            None => return self.seq_error = Some(format!("The {label} tab has nothing to add.")),
+        };
+        if self.seq.len() >= sequence::MAX_STEPS {
+            return self.seq_error = Some(format!("A sequence has {} screens at most.", sequence::MAX_STEPS));
+        }
+        let Some((kind, payload)) = proto::unframe(&frame) else {
+            return;
+        };
+        let step = Step {
+            kind,
+            payload: payload.to_vec(),
+            hold_ms: 5000,
+            transition: Transition::Fade,
+            transition_ms: 600,
+        };
+        self.seq.push(SeqItem::new(step));
+        self.seq_selected = Some(self.seq.len() - 1);
+        self.seq_changed();
+    }
+
+    /// The steps changed: the preview starts again.
+    fn seq_changed(&mut self) {
+        self.seq_play = None;
+        self.seq_shown = None;
+        self.seq_cache.clear();
+        self.seq_status = None;
+    }
+
+    fn decoded(&mut self, i: usize) -> Option<Arc<Decoded>> {
+        let it = self.seq.get_mut(i)?;
+        it.decoded
+            .get_or_insert_with(|| sequence::decode_step(it.step.kind, &it.step.payload).map(Arc::new))
+            .clone()
+    }
+
+    fn seq_frame(&mut self, step: usize, frame: usize) -> Option<Arc<image::RgbaImage>> {
+        if let Some((_, img)) = self.seq_cache.iter().find(|(k, _)| *k == (step, frame)) {
+            return Some(img.clone());
+        }
+        let img = Arc::new(self.decoded(step)?.render(frame));
+        self.seq_cache.push(((step, frame), img.clone()));
+        if self.seq_cache.len() > SEQ_CACHE {
+            self.seq_cache.remove(0);
+        }
+        Some(img)
+    }
+
+    fn upload(&mut self, ctx: &egui::Context, img: &image::RgbaImage) {
+        let ci = color_image(img);
+        match &mut self.seq_tex {
+            Some(t) => t.set(ci, TextureOptions::LINEAR),
+            None => self.seq_tex = Some(ctx.load_texture("sequence", ci, TextureOptions::LINEAR)),
+        }
+    }
+
+    /// The sequence in `rect`: the selected screen, or the playing sequence with its transitions and animations.
+    fn draw_sequence(&mut self, ui: &egui::Ui, painter: &egui::Painter, rect: Rect) {
+        let ctx = ui.ctx().clone();
+        for (i, it) in self.seq.iter_mut().enumerate() {
+            if it.thumb.is_none() {
+                let img = sequence::screen(it.step.kind, &it.step.payload, THUMB.0, THUMB.1);
+                it.thumb = Some(ctx.load_texture(format!("step{i}"), color_image(&img), TextureOptions::LINEAR));
+            }
+        }
+        painter.rect_filled(rect, 0.0, Color32::BLACK);
+        let n = self.seq.len();
+        if n == 0 {
+            painter.text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "Add screens from the other tabs below",
+                egui::FontId::proportional(theme::TYPE_BODY),
+                theme::muted(),
+            );
+            return;
+        }
+        let now = ui.input(|i| i.time);
+        let (view, paused) = match &mut self.seq_play {
+            Some(p) => {
+                p.quick = !self.seq_real;
+                p.random = self.seq_random;
+                (p.view(&self.seq, now), p.paused())
+            }
+            None => {
+                let step = self.seq_selected.unwrap_or(0).min(n - 1);
+                (
+                    Some(View::Hold {
+                        step,
+                        elapsed: 0.0,
+                        hold: 0.0,
+                    }),
+                    true,
+                )
+            }
+        };
+        match view {
+            Some(View::Hold { step, elapsed, hold }) => {
+                let d = self.decoded(step);
+                let frame = d.as_ref().map_or(0, |d| d.frame_at(elapsed));
+                if self.seq_shown != Some((step, frame))
+                    && let Some(img) = self.seq_frame(step, frame)
+                {
+                    self.upload(&ctx, &img);
+                    self.seq_shown = Some((step, frame));
+                }
+                if !paused {
+                    let mut wait = hold - elapsed;
+                    if let Some(next) = d.and_then(|d| d.next_frame_in(elapsed)) {
+                        wait = wait.min(next);
+                    }
+                    ctx.request_repaint_after(Duration::from_secs_f64(wait.max(0.005)));
+                }
+                self.seq_status = self.seq_play.is_some().then(|| {
+                    let part = if hold > 0.0 { (elapsed / hold) as f32 } else { 0.0 };
+                    (format!("Screen {} of {n}", step + 1), part)
+                });
+            }
+            Some(View::Transition {
+                from,
+                to,
+                kind,
+                t,
+                from_elapsed,
+            }) => {
+                let last = self.decoded(from).map_or(0, |d| d.frame_at(from_elapsed));
+                if let (Some(a), Some(b)) = (self.seq_frame(from, last), self.seq_frame(to, 0)) {
+                    self.upload(&ctx, &sequence::transition(kind, &a, &b, t));
+                    self.seq_shown = None;
+                }
+                if !paused {
+                    ctx.request_repaint();
+                }
+                self.seq_status = Some((format!("{} to screen {}", kind.name(), to + 1), 1.0));
+            }
+            None => {}
+        }
+        if let Some(tex) = &self.seq_tex {
+            painter.image(
+                tex.id(),
+                rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    }
+
+    fn start_preview(&mut self, now: f64) {
+        self.seq_play = Some(Player::new(self.seq.len(), self.seq_random, !self.seq_real, now));
+        self.seq_shown = None;
+    }
+
+    /// Play, Previous, Pause, Next, Stop, the time mode, Full screen and the progress.
+    fn player_controls(&mut self, ui: &mut egui::Ui, full: bool) {
+        let now = ui.input(|i| i.time);
+        let empty = self.seq.is_empty();
+        ui.horizontal_wrapped(|ui| {
+            let mut stop = false;
+            match &mut self.seq_play {
+                None => {
+                    if ui.add_enabled(!empty, egui::Button::new("▶ Play")).clicked() {
+                        self.start_preview(now);
+                    }
+                }
+                Some(p) => {
+                    if ui.button("⏮").on_hover_text("Previous screen").clicked() {
+                        p.back(&self.seq, now);
+                    }
+                    if p.paused() {
+                        if ui.button("▶ Resume").clicked() {
+                            p.resume(now);
+                        }
+                    } else if ui.button("⏸ Pause").clicked() {
+                        p.pause(now);
+                    }
+                    if ui.button("⏭").on_hover_text("Next screen").clicked() {
+                        p.skip(&self.seq, now);
+                    }
+                    stop = ui.button("⏹ Stop").clicked();
+                }
+            }
+            if stop {
+                self.seq_play = None;
+                self.seq_shown = None;
+                self.seq_status = None;
+            }
+            ui.checkbox(&mut self.seq_real, "Real times")
+                .on_hover_text("Off: each screen 2 s at most, to see the transitions quickly.");
+            if full {
+                if ui.button("Close").clicked() {
+                    self.seq_full = false;
+                }
+            } else if ui.add_enabled(!empty, egui::Button::new("Full screen")).clicked() {
+                self.seq_full = true;
+                if self.seq_play.is_none() {
+                    self.start_preview(now);
+                }
+            }
+        });
+        if let Some((text, part)) = &self.seq_status {
+            ui.add(egui::ProgressBar::new(*part).text(text.as_str()));
+        }
+    }
+
+    /// The sequence as large as the window allows, with the controls below. Back or Close ends it.
+    fn sequence_full_screen(&mut self, ui: &mut egui::Ui) {
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Color32::BLACK).inner_margin(theme::EDGE))
+            .show(ui, |ui| {
+                let avail = ui.available_rect_before_wrap();
+                let controls = 2.0 * theme::CONTROL_HEIGHT + theme::SPACE_6;
+                let area = Rect::from_min_max(avail.min, pos2(avail.max.x, (avail.max.y - controls).max(avail.min.y)));
+                let ratio = proto::HEIGHT as f32 / proto::WIDTH as f32;
+                let w = area.width().min(area.height() / ratio);
+                let rect = Rect::from_center_size(area.center(), vec2(w, w * ratio));
+                self.draw_sequence(ui, &ui.painter_at(rect), rect);
+                let below = Rect::from_min_max(pos2(avail.min.x, area.max.y + theme::SPACE_2), avail.max);
+                let mut c = ui.new_child(egui::UiBuilder::new().max_rect(below));
+                self.player_controls(&mut c, true);
+            });
+    }
+
+    fn sequence_editor(&mut self, ui: &mut egui::Ui) {
+        row(ui, "Add", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (tab, label) in [
+                    (Tab::Text, "Text"),
+                    (Tab::Pixel, "Pixel"),
+                    (Tab::Emotes, "Emote"),
+                    (Tab::Image, "Image"),
+                    (Tab::Compose, "Compose"),
+                ] {
+                    if ui.button(label).clicked() {
+                        self.add_step(tab, label);
+                    }
+                }
+            });
+        });
+        ui.label(theme::caption("Each button adds the content of that tab as it is now."));
+        if let Some(e) = &self.seq_error {
+            ui.label(RichText::new(format!("⚠ {e}")).color(theme::warning()));
+        }
+        row(ui, "Order", |ui| {
+            theme::segmented(ui, &mut self.seq_random, &[(false, "In order"), (true, "Random")]);
+        });
+        self.player_controls(ui, false);
+
+        enum Op {
+            Up(usize),
+            Down(usize),
+            Remove(usize),
+        }
+        let mut op = None;
+        let n = self.seq.len();
+        for (i, it) in self.seq.iter_mut().enumerate() {
+            ui.horizontal_wrapped(|ui| {
+                let (r, resp) = ui.allocate_exact_size(vec2(80.0, 48.0), Sense::click());
+                if let Some(tex) = &it.thumb {
+                    ui.painter().image(
+                        tex.id(),
+                        r,
+                        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                }
+                let stroke = if self.seq_selected == Some(i) {
+                    Stroke::new(3.0, theme::command())
+                } else {
+                    Stroke::new(1.0, theme::hairline())
+                };
+                ui.painter().rect_stroke(r, 0.0, stroke, egui::StrokeKind::Inside);
+                if resp.clicked() {
+                    self.seq_selected = Some(i);
+                    self.seq_play = None;
+                    self.seq_status = None;
+                }
+                let s = &mut it.step;
+                let mut secs = f64::from(s.hold_ms) / 1000.0;
+                let hold = egui::DragValue::new(&mut secs)
+                    .range(0.5..=86_400.0)
+                    .speed(0.1)
+                    .max_decimals(1)
+                    .suffix(" s");
+                if ui.add(hold).on_hover_text("Time on the screen").changed() {
+                    s.hold_ms = (secs * 1000.0) as u32;
+                }
+                egui::ComboBox::from_id_salt(("transition", i))
+                    .selected_text(s.transition.name())
+                    .show_ui(ui, |ui| {
+                        for t in Transition::ALL {
+                            ui.selectable_value(&mut s.transition, t, t.name());
+                        }
+                    });
+                ui.add(
+                    egui::DragValue::new(&mut s.transition_ms)
+                        .range(sequence::TRANSITION_MS)
+                        .speed(10)
+                        .suffix(" ms"),
+                )
+                .on_hover_text("Time of the transition to this screen");
+                if ui.add_enabled(i > 0, egui::Button::new("↑")).clicked() {
+                    op = Some(Op::Up(i));
+                }
+                if ui.add_enabled(i + 1 < n, egui::Button::new("↓")).clicked() {
+                    op = Some(Op::Down(i));
+                }
+                if ui.button("✕").clicked() {
+                    op = Some(Op::Remove(i));
+                }
+            });
+        }
+        if let Some(op) = op {
+            match op {
+                Op::Up(i) => self.seq.swap(i, i - 1),
+                Op::Down(i) => self.seq.swap(i, i + 1),
+                Op::Remove(i) => {
+                    self.seq.remove(i);
+                }
+            }
+            self.seq_selected = None;
+            self.seq_changed();
+        }
+
+        theme::section(ui, "Presets");
+        row(ui, "Name", |ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.seq_name).hint_text("Lunch break"));
+            let can = !self.seq_name.trim().is_empty() && !self.seq.is_empty();
+            if ui.add_enabled(can, egui::Button::new("Save")).clicked() {
+                self.save_preset();
+            }
+        });
+        let mut load = None;
+        let mut delete = None;
+        for name in &self.presets {
+            ui.horizontal(|ui| {
+                ui.label(name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("Delete").clicked() {
+                        delete = Some(name.clone());
+                    }
+                    if ui.button("Load").clicked() {
+                        load = Some(name.clone());
+                    }
+                });
+            });
+        }
+        if let Some(name) = load {
+            self.load_preset(&name);
+        }
+        if let Some(name) = delete {
+            let _ = std::fs::remove_file(preset_path(&self.presets_dir(), &name));
+            self.presets = list_presets(&self.presets_dir());
+        }
+        ui.label(theme::caption(
+            "The presets stay on this device. The DoorMoji cannot play a sequence before a firmware update.",
+        ));
+    }
+
+    fn save_preset(&mut self) {
+        let seq = Sequence {
+            name: self.seq_name.trim().into(),
+            random: self.seq_random,
+            steps: self.seq.iter().map(|i| i.step.clone()).collect(),
+        };
+        let dir = self.presets_dir();
+        let r = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(preset_path(&dir, &seq.name), seq.encode()));
+        self.seq_error = r.err().map(|e| format!("The preset is not saved: {e}"));
+        self.presets = list_presets(&dir);
+    }
+
+    fn load_preset(&mut self, name: &str) {
+        let data = std::fs::read(preset_path(&self.presets_dir(), name)).ok();
+        let Some(seq) = data.as_deref().and_then(Sequence::decode) else {
+            self.seq_error = Some(format!("The preset {name} cannot be read."));
+            return;
+        };
+        self.seq = seq.steps.into_iter().map(SeqItem::new).collect();
+        self.seq_random = seq.random;
+        self.seq_name = seq.name;
+        self.seq_selected = None;
+        self.seq_changed();
+        self.seq_error = None;
+    }
+
     fn image_picker(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if self.bluetooth {
             if ui.add(theme::primary("Choose image…")).clicked() {
@@ -1131,6 +1663,67 @@ fn indexed(painter: &egui::Painter, rect: Rect, w: usize, h: usize, px: &[u8], p
     area
 }
 
+fn color_image(img: &image::RgbaImage) -> egui::ColorImage {
+    egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
+}
+
+/// The file of a preset: the name with only letters, digits, space, `-` and `_`.
+fn preset_path(dir: &std::path::Path, name: &str) -> PathBuf {
+    let stem: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " -_".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    dir.join(format!("{stem}.dmseq"))
+}
+
+fn list_presets(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            (p.extension()? == "dmseq").then(|| p.file_stem()?.to_str().map(String::from))?
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+/// The history file: for each entry the length (u32 LE), then the TEXT payload.
+fn load_history(path: &std::path::Path) -> Vec<Vec<u8>> {
+    let data = std::fs::read(path).unwrap_or_default();
+    let mut rest = data.as_slice();
+    let mut out = Vec::new();
+    while let Some((len, tail)) = rest.split_first_chunk::<4>() {
+        let len = u32::from_le_bytes(*len) as usize;
+        let Some(p) = tail.get(..len) else { break };
+        if proto::parse_text(p).is_some() && out.len() < HISTORY_MAX {
+            out.push(p.to_vec());
+        }
+        rest = &tail[len..];
+    }
+    out
+}
+
+fn save_history(path: &std::path::Path, history: &[Vec<u8>]) {
+    let mut data = Vec::new();
+    for p in history {
+        data.extend_from_slice(&(p.len() as u32).to_le_bytes());
+        data.extend_from_slice(p);
+    }
+    let dir = path.parent().unwrap_or(path);
+    if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(path, data)) {
+        log::warn!("history not saved: {e}");
+    }
+}
+
 fn emote_kind(i: usize) -> Kind {
     Kind::Pixels {
         w: emotes::SIZE,
@@ -1215,5 +1808,33 @@ mod tests {
         };
         assert_eq!(Settings::load(&path, d), s);
         let _ = std::fs::remove_file(path);
+    }
+
+    #[test]
+    fn history_file_and_preset_names() {
+        let dir = std::env::temp_dir().join(format!("doormoji-test-{}", std::process::id()));
+        let path = dir.join("history.bin");
+        let text = |t: &str| {
+            let f = proto::text(&proto::Text {
+                text: t,
+                fg: [1; 3],
+                bg: [2; 3],
+                size: 96,
+                scroll: false,
+            });
+            proto::unframe(&f).unwrap().1.to_vec()
+        };
+        let h = vec![text("Back soon"), text("Busy\nreally")];
+        save_history(&path, &h);
+        assert_eq!(load_history(&path), h);
+        // A cut file keeps the complete entries.
+        let data = std::fs::read(&path).unwrap();
+        std::fs::write(&path, &data[..data.len() - 2]).unwrap();
+        assert_eq!(load_history(&path), h[..1]);
+        assert!(load_history(&dir.join("missing")).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(preset_path(&dir, "Lunch/../x?"), dir.join("Lunch____x_.dmseq"));
+        assert_eq!(preset_path(&dir, "Mittag Pause-2"), dir.join("Mittag Pause-2.dmseq"));
     }
 }

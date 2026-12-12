@@ -19,10 +19,11 @@ The screenshots come from the desktop test bench, connected to the DoorMoji simu
 
 | Tab | Function |
 | --- | --- |
-| Text | Text with a size from 24 to 400 pixels, a text colour and a background colour. Long text can scroll in one line. Buttons give frequent texts. |
+| Text | Text with a size from 24 to 400 pixels, a text colour and a background colour. Long text can scroll in one line. Buttons give frequent texts. **Recent** shows the last 20 texts that you sent, with their size and colours. |
 | Pixel | A pixel editor: 16 colours, pen, fill, erase. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. You draw on the preview. |
 | Emotes | 33 built-in pixel emotes in five groups: Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons. All are original designs. **Edit in Pixel** copies an emote to the pixel editor. **Add to Compose** adds it as a layer. |
 | Compose | Text, emotes and your drawing as layers on one screen. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. **To front** and **Delete** change the selected layer. The app makes one image from the layers. |
+| Sequence | Screens from the other tabs, one after the other: in order or random, with a hold time and a transition for each screen (Cut, Fade, Slide, Flip clock, Flip disc, Dissolve, Blinds). **Play** shows the sequence in the preview, with the transitions and the animations. **Previous**, **Pause** and **Next** control it. **Real times** uses the hold times; without it, each screen stays 2 s at most. **Full screen** shows the sequence as large as the phone allows (turn the phone for a larger picture); Back closes it. **Save** keeps it as a preset on the phone. The display cannot play sequences yet: see [docs/SEQUENCES.md](docs/SEQUENCES.md). |
 | Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
 
 - The preview shows the 800 × 480 screen of the display as the display shows it.
@@ -54,6 +55,7 @@ computer. Only `src/android/` and `android/` are specific to Android.
 | `src/proto.rs` | The protocol (`PROTOCOL.md` of the DoorMoji firmware) |
 | `src/media.rs` | Image files to an indexed image: scale, crop, palette (exact colours or NeuQuant) |
 | `src/scene.rs` | The layers of the Compose tab and the image made from them |
+| `src/sequence.rs` | Sequences: the format of the presets, the order and the transitions |
 | `src/emotes.rs` | The built-in emotes and the 16 colours of the pixel editor |
 | `src/link.rs` | The link state; TCP to the simulator |
 | `src/ui/` | The interface. `theme.rs` holds the design tokens of OxideFPV. |

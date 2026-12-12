@@ -39,8 +39,12 @@ The OSD tokens and `RAIL_WIDTH` of OxideFPV are not used.
   text in B612 Bold, indexed images enlarged by whole numbers. In the Pixel tab, the preview is the drawing area
   with a light grid (white at 7 %). In the Compose tab, the preview shows the layers: a tap selects one, a drag
   moves it, a drag of the handle at its bottom right corner changes its size. The selected layer has a 2 outline in
-  `command`.
-- **Tabs**: `theme::segmented` below the preview: Text, Pixel, Emotes, Image, Compose.
+  `command`. In the Sequence tab, the preview shows the selected screen, or plays the sequence with the transitions
+  and the animations. The player controls and a progress bar are below the Order row.
+- **Sequence full screen**: black, the screen as large as the window allows (5 : 3), the player controls below it.
+  Back or **Close** goes back to the tab.
+- **Tabs**: `theme::segmented` below the preview: Text, Pixel, Emotes, Image, Compose, Sequence. On a phone they use two
+  lines.
 - **Editor**: below the tabs. Rows with the label on `LABEL_COLUMN`.
 - **Send area** at the bottom, full width: the last result (✔ in `engaged`, ⚠ in `warning`), the primary button
   **Send to DoorMoji**, and a caption when there is no connection.

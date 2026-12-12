@@ -47,7 +47,7 @@ pub struct Sprite {
 impl Kind {
     pub fn sprite(&self) -> Sprite {
         match self {
-            Kind::Text { text, size, color } => text_sprite(text, *size, *color),
+            Kind::Text { text, size, color } => text_sprite(text, *size, *color, None),
             Kind::Pixels { w, h, px, clear, scale } => {
                 let s = usize::from(*scale).max(1);
                 let (sw, sh) = (w * s, h * s);
@@ -79,7 +79,8 @@ impl Kind {
     }
 }
 
-fn text_sprite(text: &str, size: u16, color: Rgb) -> Sprite {
+/// The lines of `text`, centred on each other. `wrap`: break lines at spaces to stay in this width.
+fn text_sprite(text: &str, size: u16, color: Rgb, wrap: Option<f32>) -> Sprite {
     let empty = Sprite {
         w: 1,
         h: 1,
@@ -89,7 +90,6 @@ fn text_sprite(text: &str, size: u16, color: Rgb) -> Sprite {
         return empty;
     };
     let f = font.as_scaled(PxScale::from(f32::from(size)));
-    let lines: Vec<&str> = text.lines().collect();
     let advance = |line: &str| {
         let (mut x, mut prev) = (0.0, None);
         for c in line.chars() {
@@ -102,6 +102,27 @@ fn text_sprite(text: &str, size: u16, color: Rgb) -> Sprite {
         }
         x
     };
+    let mut lines: Vec<String> = Vec::new();
+    for para in text.lines() {
+        let Some(max) = wrap else {
+            lines.push(para.into());
+            continue;
+        };
+        let mut line = String::new();
+        for word in para.split(' ') {
+            let next = if line.is_empty() {
+                word.to_string()
+            } else {
+                format!("{line} {word}")
+            };
+            if !line.is_empty() && advance(&next) > max {
+                lines.push(std::mem::replace(&mut line, word.into()));
+            } else {
+                line = next;
+            }
+        }
+        lines.push(line);
+    }
     let widths: Vec<f32> = lines.iter().map(|l| advance(l)).collect();
     let width = widths.iter().copied().fold(0.0, f32::max);
     let line_h = f.height() + f.line_gap();
@@ -149,29 +170,50 @@ fn text_sprite(text: &str, size: u16, color: Rgb) -> Sprite {
     Sprite { w, h, rgba }
 }
 
+/// A TEXT screen as the display shows it: wrapped to 768 pixels (or one line) and centred.
+pub fn text_screen(t: &crate::proto::OwnedText) -> RgbaImage {
+    let wrap = (!t.scroll).then_some(WIDTH as f32 - 32.0);
+    let text = if t.scroll {
+        t.text.replace('\n', " ")
+    } else {
+        t.text.clone()
+    };
+    let sprite = text_sprite(&text, t.size.clamp(8, 480), t.fg, wrap);
+    let mut canvas = RgbaImage::from_pixel(WIDTH, HEIGHT, Rgba([t.bg[0], t.bg[1], t.bg[2], 255]));
+    let (x, y) = (
+        (WIDTH as i32 - sprite.w as i32) / 2,
+        (HEIGHT as i32 - sprite.h as i32) / 2,
+    );
+    blit(&mut canvas, &sprite, x, y);
+    canvas
+}
+
+fn blit(canvas: &mut RgbaImage, s: &Sprite, x0: i32, y0: i32) {
+    for sy in 0..s.h {
+        let y = y0 + sy as i32;
+        if !(0..HEIGHT as i32).contains(&y) {
+            continue;
+        }
+        for sx in 0..s.w {
+            let x = x0 + sx as i32;
+            let src = s.rgba[sy * s.w + sx];
+            if !(0..WIDTH as i32).contains(&x) || src[3] == 0 {
+                continue;
+            }
+            let a = u32::from(src[3]);
+            let d = canvas.get_pixel_mut(x as u32, y as u32);
+            for i in 0..3 {
+                d[i] = ((u32::from(src[i]) * a + u32::from(d[i]) * (255 - a) + 127) / 255) as u8;
+            }
+        }
+    }
+}
+
 /// The screen with all layers, the first one at the back.
 pub fn render(layers: &[Layer], bg: Rgb) -> Image {
     let mut canvas = RgbaImage::from_pixel(WIDTH, HEIGHT, Rgba([bg[0], bg[1], bg[2], 255]));
     for l in layers {
-        let s = l.kind.sprite();
-        for sy in 0..s.h {
-            let y = l.y + sy as i32;
-            if !(0..HEIGHT as i32).contains(&y) {
-                continue;
-            }
-            for sx in 0..s.w {
-                let x = l.x + sx as i32;
-                let src = s.rgba[sy * s.w + sx];
-                if !(0..WIDTH as i32).contains(&x) || src[3] == 0 {
-                    continue;
-                }
-                let a = u32::from(src[3]);
-                let d = canvas.get_pixel_mut(x as u32, y as u32);
-                for i in 0..3 {
-                    d[i] = ((u32::from(src[i]) * a + u32::from(d[i]) * (255 - a) + 127) / 255) as u8;
-                }
-            }
-        }
+        blit(&mut canvas, &l.kind.sprite(), l.x, l.y);
     }
     media::quantize(&[(0, canvas)], bg)
 }
@@ -229,6 +271,25 @@ mod tests {
         // Nothing outside of the sprite.
         assert_eq!(at(&im, 99, 99), [0, 0, 0]);
         assert_eq!(at(&im, 100 + s.w, 100 + s.h), [0, 0, 0]);
+    }
+
+    #[test]
+    fn text_screen_wraps() {
+        let t = crate::proto::OwnedText {
+            text: "This text is too long for one line".into(),
+            fg: [255; 3],
+            bg: [0; 3],
+            size: 96,
+            scroll: false,
+        };
+        let rows_with_text = |im: &RgbaImage| {
+            (0..HEIGHT)
+                .filter(|&y| (0..WIDTH).any(|x| im.get_pixel(x, y)[0] > 128))
+                .count()
+        };
+        let wrapped = rows_with_text(&text_screen(&t));
+        let one_line = rows_with_text(&text_screen(&crate::proto::OwnedText { scroll: true, ..t }));
+        assert!(2 * wrapped > 3 * one_line, "{wrapped} {one_line}");
     }
 
     #[test]

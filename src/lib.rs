@@ -8,6 +8,7 @@ pub mod link;
 pub mod media;
 pub mod proto;
 pub mod scene;
+pub mod sequence;
 pub mod ui;
 
 #[cfg(target_os = "android")]

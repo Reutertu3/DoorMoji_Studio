@@ -127,6 +127,67 @@ pub fn image(im: &Image) -> Result<Vec<u8>, EncodeError> {
     Ok(frame(IMAGE, &p))
 }
 
+/// The type and the payload of one complete frame. None when the length or the CRC is not correct.
+pub fn unframe(f: &[u8]) -> Option<(u8, &[u8])> {
+    let len = u32::from_le_bytes(f.get(3..7)?.try_into().ok()?) as usize;
+    if f.get(..2)? != b"DM" || f.len() != 11 + len {
+        return None;
+    }
+    let crc = u32::from_le_bytes(f[7 + len..].try_into().ok()?);
+    (crc == crc32(&f[2..7 + len])).then(|| (f[2], &f[7..7 + len]))
+}
+
+/// A TEXT payload, read back (history, sequences).
+#[derive(Clone, PartialEq, Debug)]
+pub struct OwnedText {
+    pub text: String,
+    pub fg: Rgb,
+    pub bg: Rgb,
+    pub size: u16,
+    pub scroll: bool,
+}
+
+pub fn parse_text(p: &[u8]) -> Option<OwnedText> {
+    let head = p.get(..9)?;
+    Some(OwnedText {
+        fg: [head[0], head[1], head[2]],
+        bg: [head[3], head[4], head[5]],
+        size: u16::from_le_bytes([head[6], head[7]]),
+        scroll: head[8] & 1 != 0,
+        text: std::str::from_utf8(&p[9..]).ok()?.into(),
+    })
+}
+
+/// An IMAGE payload, read back with the limits of the display.
+pub fn decode_image(p: &[u8]) -> Option<Image> {
+    let head = p.get(..11)?;
+    let n = |i: usize| u16::from_le_bytes([head[i], head[i + 1]]);
+    let (width, height, count, colors) = (n(0), n(2), usize::from(n(4)), usize::from(n(6)));
+    let raw = miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(&p[11..], MAX_DECODED).ok()?;
+    let pixels = usize::from(width) * usize::from(height);
+    if pixels == 0 || count == 0 || colors == 0 || colors > 256 || raw.len() != colors * 3 + count * (2 + pixels) {
+        return None;
+    }
+    let palette = raw[..colors * 3].chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let frames = raw[colors * 3..]
+        .chunks(2 + pixels)
+        .map(|f| (u16::from_le_bytes([f[0], f[1]]), f[2..].to_vec()))
+        .collect::<Vec<_>>();
+    if frames
+        .iter()
+        .any(|(_, px)| px.iter().any(|&i| usize::from(i) >= colors))
+    {
+        return None;
+    }
+    Some(Image {
+        width,
+        height,
+        palette,
+        frames,
+        background: [head[8], head[9], head[10]],
+    })
+}
+
 pub fn brightness(level: u8) -> Vec<u8> {
     frame(BRIGHTNESS, &[level])
 }
@@ -275,6 +336,45 @@ mod tests {
         assert_eq!(&p[..11], &[2, 0, 1, 0, 2, 0, 2, 0, 9, 9, 9]);
         let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&p[11..]).unwrap();
         assert_eq!(raw, [255, 0, 0, 0, 0, 255, 100, 0, 0, 1, 200, 0, 1, 0]);
+    }
+
+    #[test]
+    fn frames_read_back() {
+        let t = Text {
+            text: "Hi\nthere",
+            fg: [1, 2, 3],
+            bg: [4, 5, 6],
+            size: 300,
+            scroll: true,
+        };
+        let f = text(&t);
+        let (kind, p) = unframe(&f).expect("frame");
+        assert_eq!(kind, TEXT);
+        let back = parse_text(p).expect("text");
+        assert_eq!(
+            (back.text.as_str(), back.fg, back.bg, back.size, back.scroll),
+            ("Hi\nthere", [1, 2, 3], [4, 5, 6], 300, true)
+        );
+
+        let im = Image {
+            width: 2,
+            height: 1,
+            palette: vec![[255, 0, 0], [0, 0, 255]],
+            frames: vec![(100, vec![0, 1]), (200, vec![1, 0])],
+            background: [9, 9, 9],
+        };
+        let f = image(&im).unwrap();
+        let (kind, p) = unframe(&f).expect("frame");
+        assert_eq!(kind, IMAGE);
+        assert_eq!(decode_image(p), Some(im));
+
+        let mut bad = f.clone();
+        bad[20] ^= 1;
+        assert!(unframe(&bad).is_none());
+        assert!(unframe(&f[..f.len() - 1]).is_none());
+        assert!(parse_text(&[0; 8]).is_none());
+        assert!(decode_image(&p[..p.len() - 3]).is_none());
+        assert!(decode_image(&[0; 5]).is_none());
     }
 
     #[test]
