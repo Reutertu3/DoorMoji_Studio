@@ -1,6 +1,6 @@
 [package]
 name = "doormoji-studio"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 license = "Apache-2.0 OR GPL-3.0-only"
 description = "Companion app for the DoorMoji door display: text, pixel art, emotes, images and GIFs over Bluetooth LE"
