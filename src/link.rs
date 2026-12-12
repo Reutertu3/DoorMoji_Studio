@@ -1,0 +1,184 @@
+//! The connection to the display. Bluetooth LE goes through the Android code (Java: `Ble.java`); TCP to the DoorMoji
+//! simulator runs here, on all systems. Both report into [`Shared`].
+
+use std::io::{Read, Write};
+use std::net::{TcpStream, ToSocketAddrs};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use crate::proto::{ResultReader, Status};
+
+/// The display answers each message. Without an answer in this time, the send failed.
+pub const ANSWER_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Conn {
+    #[default]
+    Offline,
+    Scanning,
+    Connecting,
+    /// The phone pairs: the display shows a code to type in.
+    Pairing,
+    Ready,
+}
+
+#[derive(Default)]
+pub struct State {
+    pub conn: Conn,
+    pub peer: String,
+    /// Bytes sent and total while a message goes out, and when it started.
+    pub sending: Option<(usize, usize, Instant)>,
+    /// The last result: success and the text for the user.
+    pub message: Option<(bool, String)>,
+}
+
+#[derive(Default)]
+pub struct Shared {
+    state: Mutex<State>,
+    wake: Mutex<Option<Box<dyn Fn() + Send>>>,
+    tcp: Mutex<Option<TcpStream>>,
+    results: Mutex<ResultReader>,
+}
+
+pub fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Shared {
+    pub fn state(&self) -> MutexGuard<'_, State> {
+        lock(&self.state)
+    }
+
+    pub fn set_wake(&self, f: Box<dyn Fn() + Send>) {
+        *lock(&self.wake) = Some(f);
+    }
+
+    pub fn update(&self, f: impl FnOnce(&mut State)) {
+        f(&mut self.state());
+        if let Some(w) = &*lock(&self.wake) {
+            w();
+        }
+    }
+
+    pub fn set_conn(&self, conn: Conn, peer: &str) {
+        self.update(|s| {
+            if conn != Conn::Ready && s.sending.is_some() {
+                s.sending = None;
+                s.message = Some((false, "The connection is lost.".into()));
+            }
+            s.conn = conn;
+            s.peer = peer.into();
+        });
+        if conn != Conn::Ready {
+            *lock(&self.results) = ResultReader::default();
+        }
+    }
+
+    pub fn progress(&self, sent: usize, total: usize) {
+        self.update(|s| {
+            if let Some(p) = &mut s.sending {
+                (p.0, p.1) = (sent, total);
+            }
+        });
+    }
+
+    /// Bytes from the display: results end a send.
+    pub fn received(&self, data: &[u8]) {
+        let results = lock(&self.results).push(data);
+        for r in results {
+            log::info!("display: {r:?}");
+            self.update(|s| {
+                s.sending = None;
+                s.message = Some((r == Status::Ok, r.text()));
+            });
+        }
+    }
+
+    /// Marks the start of a send. False when a send is still open.
+    pub fn begin_send(&self, total: usize) -> bool {
+        let mut ok = false;
+        self.update(|s| {
+            if s.conn == Conn::Ready && s.sending.is_none() {
+                s.sending = Some((0, total, Instant::now()));
+                s.message = None;
+                ok = true;
+            }
+        });
+        ok
+    }
+
+    /// Call from the interface loop: ends a send without an answer.
+    pub fn check_timeout(&self) {
+        let late = self
+            .state()
+            .sending
+            .is_some_and(|(_, _, t)| t.elapsed() > ANSWER_TIMEOUT);
+        if late {
+            self.update(|s| {
+                s.sending = None;
+                s.message = Some((false, "No answer from the DoorMoji.".into()));
+            });
+        }
+    }
+
+    // TCP to the simulator.
+
+    pub fn tcp_connect(self: &Arc<Self>, addr: String) {
+        self.tcp_disconnect();
+        self.set_conn(Conn::Connecting, &addr);
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let stream = addr
+                .to_socket_addrs()
+                .ok()
+                .and_then(|mut a| a.next())
+                .and_then(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).ok());
+            let Some(stream) = stream else {
+                me.set_conn(Conn::Offline, "");
+                me.update(|s| s.message = Some((false, format!("No simulator at {addr}."))));
+                return;
+            };
+            let _ = stream.set_nodelay(true);
+            let Ok(mut reader) = stream.try_clone() else { return };
+            *lock(&me.tcp) = Some(stream);
+            me.set_conn(Conn::Ready, &format!("Simulator {addr}"));
+            let mut buf = [0u8; 256];
+            while let Ok(n @ 1..) = reader.read(&mut buf) {
+                me.received(&buf[..n]);
+            }
+            // Only the stream that is current goes offline: a new connection can have replaced it.
+            let mut tcp = lock(&me.tcp);
+            let current = tcp.as_ref().and_then(|t| t.peer_addr().ok()) == reader.peer_addr().ok();
+            if current {
+                *tcp = None;
+                drop(tcp);
+                me.set_conn(Conn::Offline, "");
+            }
+        });
+    }
+
+    pub fn tcp_disconnect(&self) {
+        if let Some(t) = lock(&self.tcp).take() {
+            let _ = t.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    pub fn tcp_send(self: &Arc<Self>, data: Vec<u8>) {
+        let Some(mut stream) = lock(&self.tcp).as_ref().and_then(|t| t.try_clone().ok()) else {
+            return;
+        };
+        let me = self.clone();
+        std::thread::spawn(move || {
+            for (i, chunk) in data.chunks(4096).enumerate() {
+                if stream.write_all(chunk).is_err() {
+                    me.update(|s| {
+                        s.sending = None;
+                        s.message = Some((false, "The connection is lost.".into()));
+                    });
+                    return;
+                }
+                me.progress((i * 4096 + chunk.len()).min(data.len()), data.len());
+            }
+        });
+    }
+}

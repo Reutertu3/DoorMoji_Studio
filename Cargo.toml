@@ -1,0 +1,46 @@
+[package]
+name = "doormoji-studio"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 OR GPL-3.0-only"
+description = "Companion app for the DoorMoji door display: text, pixel art, emotes, images and GIFs over Bluetooth LE"
+
+[lib]
+name = "doormojistudio"
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "doormoji-studio"
+path = "src/bin/desktop.rs"
+required-features = ["desktop"]
+
+[features]
+# The desktop window: a test bench with the TCP link to the DoorMoji simulator.
+desktop = ["dep:eframe"]
+
+[dependencies]
+log = "0.4"
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+image = { version = "0.25", default-features = false, features = ["gif", "png", "jpeg", "webp", "bmp"] }
+miniz_oxide = "0.8"
+color_quant = "1.1"
+eframe = { version = "0.37", optional = true }
+
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+android_logger = "0.15"
+egui_glow = { version = "0.37", default-features = false }
+glow = "0.17"
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Image decoding and quantising are slow without optimisation.
+[profile.dev.package."*"]
+opt-level = 2

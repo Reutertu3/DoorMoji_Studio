@@ -1,0 +1,146 @@
+# DoorMoji Studio
+
+DoorMoji Studio is the companion app of DoorMoji, a 5-inch door display. Use it to send text, pixel art, emotes,
+images and animated GIFs to the display over Bluetooth LE. It is an Android app. It is a loose part of the Oxide
+family and uses the design of OxideFPV.
+
+The text follows ASD-STE100 (Simplified Technical English).
+
+<p>
+  <img src="docs/app-text.png" width="200" alt="Text tab">
+  <img src="docs/app-emotes.png" width="200" alt="Emotes tab">
+  <img src="docs/app-pixel.png" width="200" alt="Pixel tab">
+  <img src="docs/app-settings.png" width="200" alt="Settings">
+</p>
+
+The screenshots come from the desktop test bench, connected to the DoorMoji simulator.
+
+## Function
+
+| Tab | Function |
+| --- | --- |
+| Text | Text with a size from 24 to 400 pixels, a text colour and a background colour. Long text can scroll in one line. Buttons give frequent texts. |
+| Pixel | A pixel editor: 16 colours, pen, fill, erase. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. You draw on the preview. |
+| Emotes | Built-in pixel emotes. **Edit in Pixel** copies an emote to the pixel editor. |
+| Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
+
+- The preview shows the 800 × 480 screen of the display as the display shows it.
+- **Send to DoorMoji** sends the content of the open tab. The bar shows the progress.
+- **Settings**: the brightness of the display, the link (Bluetooth or simulator) and the theme (Dark, Bright,
+  Glass).
+- The app makes a large image smaller until it fits in the memory of the display (3 MB) and in one message (1 MB).
+  It does not enlarge small images: the display does that by whole numbers, so the pixels stay sharp.
+
+### First connection
+
+1. Switch on the DoorMoji.
+2. In the first 2 minutes, push **Connect** in the app.
+3. Android asks for a code. The DoorMoji shows the code. Type it.
+
+After this, the phone connects without a code. A new phone can pair only in the first 2 minutes after power-on, or
+when no phone is paired.
+
+## Structure
+
+The protocol, the image conversion, the link and the interface (egui) are plain Rust. They build and run on the
+computer. Only `src/android/` and `android/` are specific to Android.
+
+| Path | Content |
+| --- | --- |
+| `src/proto.rs` | The protocol (`PROTOCOL.md` of the DoorMoji firmware) |
+| `src/media.rs` | Image files to an indexed image: scale, crop, palette (exact colours or NeuQuant) |
+| `src/emotes.rs` | The built-in emotes and the 16 colours of the pixel editor |
+| `src/link.rs` | The link state; TCP to the simulator |
+| `src/ui/` | The interface. `theme.rs` holds the design tokens of OxideFPV. |
+| `src/android/` | JNI, EGL and the render loop (from OxideFPV) |
+| `src/bin/desktop.rs` | The desktop test bench |
+| `android/` | The Java part: activity, Bluetooth LE (`Ble.java`), manifest, resources |
+| `tests/simulator.rs` | End-to-end test with the DoorMoji simulator |
+
+## Test on the computer
+
+You do not need a phone or a display. The DoorMoji firmware project has a simulator that runs the firmware code in
+a window.
+
+1. Run the tests:
+
+   ```sh
+   cargo test
+   ```
+
+2. Build and start the simulator (in the DoorMoji firmware project):
+
+   ```sh
+   cmake -S sim -B sim/build && cmake --build sim/build -j
+   sim/build/doormoji-sim
+   ```
+
+3. Start the desktop test bench:
+
+   ```sh
+   cargo run --features desktop
+   ```
+
+4. Push **Connect**. The test bench connects to `127.0.0.1:7777`.
+
+To send an image, drop the file on the window, or type its path in the **Image** tab.
+
+### End-to-end test
+
+The simulator must run. Then:
+
+```sh
+DOORMOJI_SIM=127.0.0.1:7777 cargo test --test simulator -- --nocapture
+```
+
+Without `DOORMOJI_SIM`, this test does nothing.
+
+### Android emulator
+
+The emulator has no Bluetooth link to a DoorMoji. Use the simulator:
+
+1. Start the simulator on the computer.
+2. Install the app on the emulator: `./build.sh --emulator --install`.
+3. In **Settings**, set **Link** to **Simulator**. The address `10.0.2.2:7777` is the computer.
+
+## Build the APK
+
+The build uses no Gradle. `build.sh` calls cargo, javac, d8, aapt2, zipalign and apksigner.
+
+You need:
+
+- Rust with rustup and the Android targets:
+
+  ```sh
+  rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+  ```
+
+- The Android SDK with build-tools, the platform 34 and the NDK:
+
+  ```sh
+  sdkmanager "platforms;android-34" "build-tools;34.0.0" "ndk;27.2.12479018"
+  ```
+
+- JDK 17.
+
+Then:
+
+```sh
+./build.sh                    # release APK, arm64-v8a and armeabi-v7a: target/apk/DoorMojiStudio.apk
+./build.sh --debug --install  # arm64 debug APK to a connected phone
+./build.sh --emulator         # x86_64, for the emulator
+adb logcat -s doormoji        # the log of the Rust code
+```
+
+`ANDROID_HOME`, `ANDROID_NDK_HOME`, `JAVA_HOME` and `ANDROID_PLATFORM` select other installations.
+
+## Known limits
+
+- The APK was not built yet on the development computer: it has no NDK and no rustup. The Android Rust code passes
+  `cargo clippy` on the computer, and the Java code compiles against `android-34`.
+- The Bluetooth code was not tested with a display yet.
+- The app does not keep the pixel drawings after it closes.
+
+## Licence
+
+Apache-2.0 OR GPL-3.0-only, as OxideFPV. The B612 fonts: SIL Open Font License 1.1 (`assets/fonts/OFL.txt`).

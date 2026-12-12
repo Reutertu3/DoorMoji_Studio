@@ -1,0 +1,295 @@
+//! The DoorMoji wire protocol (PROTOCOL.md). The firmware side is `main/proto.c` of the DoorMoji project.
+//!
+//! Frame: `D` `M`, type, payload length (u32 LE), payload, CRC-32 (u32 LE) of type, length and payload.
+
+pub const WIDTH: u32 = 800;
+pub const HEIGHT: u32 = 480;
+/// Largest payload the display accepts (`DM_MAX_PAYLOAD`).
+pub const MAX_PAYLOAD: usize = 1024 * 1024;
+/// Largest image after inflate on the display (`DM_MAX_DECODED`).
+pub const MAX_DECODED: usize = 3 * 1024 * 1024;
+
+pub const TEXT: u8 = 0x01;
+pub const IMAGE: u8 = 0x02;
+pub const BRIGHTNESS: u8 = 0x03;
+pub const RESULT: u8 = 0x80;
+
+pub fn crc32(data: &[u8]) -> u32 {
+    let mut crc = !0u32;
+    for &b in data {
+        crc ^= u32::from(b);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    !crc
+}
+
+pub fn frame(kind: u8, payload: &[u8]) -> Vec<u8> {
+    let mut f = Vec::with_capacity(payload.len() + 11);
+    f.extend_from_slice(b"DM");
+    f.push(kind);
+    f.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    f.extend_from_slice(payload);
+    let crc = crc32(&f[2..]);
+    f.extend_from_slice(&crc.to_le_bytes());
+    f
+}
+
+pub type Rgb = [u8; 3];
+
+pub struct Text<'a> {
+    pub text: &'a str,
+    pub fg: Rgb,
+    pub bg: Rgb,
+    /// Pixel height of the font, 8 to 480.
+    pub size: u16,
+    /// Scroll as a marquee in one line, in place of wrapped lines.
+    pub scroll: bool,
+}
+
+pub fn text(t: &Text) -> Vec<u8> {
+    let mut p = Vec::with_capacity(9 + t.text.len());
+    p.extend_from_slice(&t.fg);
+    p.extend_from_slice(&t.bg);
+    p.extend_from_slice(&t.size.clamp(8, 480).to_le_bytes());
+    p.push(u8::from(t.scroll));
+    p.extend_from_slice(t.text.as_bytes());
+    frame(TEXT, &p)
+}
+
+/// An indexed image with one or more frames, as the display keeps it.
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Image {
+    pub width: u16,
+    pub height: u16,
+    pub palette: Vec<Rgb>,
+    /// Delay in ms and `width * height` palette indices.
+    pub frames: Vec<(u16, Vec<u8>)>,
+    /// The colour around the image.
+    pub background: Rgb,
+}
+
+impl Image {
+    /// The byte count on the display after inflate.
+    pub fn decoded_size(&self) -> usize {
+        self.palette.len() * 3 + self.frames.len() * (2 + usize::from(self.width) * usize::from(self.height))
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum EncodeError {
+    /// The decoded image is larger than the memory of the display.
+    TooLarge,
+    /// The compressed image is larger than one message.
+    TooLargeCompressed,
+    Invalid,
+}
+
+pub fn image(im: &Image) -> Result<Vec<u8>, EncodeError> {
+    let pixels = usize::from(im.width) * usize::from(im.height);
+    if im.width == 0
+        || u32::from(im.width) > WIDTH
+        || im.height == 0
+        || u32::from(im.height) > HEIGHT
+        || im.frames.is_empty()
+        || im.frames.len() > usize::from(u16::MAX)
+        || im.palette.is_empty()
+        || im.palette.len() > 256
+        || im
+            .frames
+            .iter()
+            .any(|(_, px)| px.len() != pixels || px.iter().any(|&i| usize::from(i) >= im.palette.len()))
+    {
+        return Err(EncodeError::Invalid);
+    }
+    if im.decoded_size() > MAX_DECODED {
+        return Err(EncodeError::TooLarge);
+    }
+    let mut raw = Vec::with_capacity(im.decoded_size());
+    for c in &im.palette {
+        raw.extend_from_slice(c);
+    }
+    for (delay, px) in &im.frames {
+        raw.extend_from_slice(&delay.to_le_bytes());
+        raw.extend_from_slice(px);
+    }
+    let mut p = Vec::new();
+    for v in [im.width, im.height, im.frames.len() as u16, im.palette.len() as u16] {
+        p.extend_from_slice(&v.to_le_bytes());
+    }
+    p.extend_from_slice(&im.background);
+    p.extend_from_slice(&miniz_oxide::deflate::compress_to_vec_zlib(&raw, 9));
+    if p.len() > MAX_PAYLOAD {
+        return Err(EncodeError::TooLargeCompressed);
+    }
+    Ok(frame(IMAGE, &p))
+}
+
+pub fn brightness(level: u8) -> Vec<u8> {
+    frame(BRIGHTNESS, &[level])
+}
+
+/// The answer of the display to one message.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Status {
+    Ok,
+    Crc,
+    Format,
+    Size,
+    Memory,
+    Busy,
+    Unknown(u8),
+}
+
+impl Status {
+    fn from_code(c: u8) -> Self {
+        match c {
+            0 => Status::Ok,
+            1 => Status::Crc,
+            2 => Status::Format,
+            3 => Status::Size,
+            4 => Status::Memory,
+            5 => Status::Busy,
+            n => Status::Unknown(n),
+        }
+    }
+
+    pub fn text(self) -> String {
+        match self {
+            Status::Ok => "Shown on the DoorMoji.".into(),
+            Status::Crc => "Transfer error. Send again.".into(),
+            Status::Format => "The DoorMoji cannot read this message. Update the firmware.".into(),
+            Status::Size => "Too large for the DoorMoji.".into(),
+            Status::Memory => "The DoorMoji has not enough memory for this.".into(),
+            Status::Busy => "The DoorMoji is busy. Send again.".into(),
+            Status::Unknown(n) => format!("The DoorMoji gave the unknown status {n}."),
+        }
+    }
+}
+
+/// Finds RESULT frames in the bytes from the display. Keeps an incomplete frame for the next call.
+#[derive(Default)]
+pub struct ResultReader {
+    buf: Vec<u8>,
+}
+
+impl ResultReader {
+    pub fn push(&mut self, data: &[u8]) -> Vec<Status> {
+        self.buf.extend_from_slice(data);
+        let mut out = Vec::new();
+        loop {
+            // Drop bytes before the magic.
+            let start = self
+                .buf
+                .windows(2)
+                .position(|w| w == b"DM")
+                .unwrap_or(self.buf.len().saturating_sub(1));
+            self.buf.drain(..start);
+            if self.buf.len() < 7 {
+                return out;
+            }
+            let len = u32::from_le_bytes([self.buf[3], self.buf[4], self.buf[5], self.buf[6]]) as usize;
+            if len > 64 {
+                self.buf.drain(..2);
+                continue;
+            }
+            if self.buf.len() < 11 + len {
+                return out;
+            }
+            let crc = u32::from_le_bytes([
+                self.buf[7 + len],
+                self.buf[8 + len],
+                self.buf[9 + len],
+                self.buf[10 + len],
+            ]);
+            if crc == crc32(&self.buf[2..7 + len]) && self.buf[2] == RESULT && len == 1 {
+                out.push(Status::from_code(self.buf[7]));
+                self.buf.drain(..11 + len);
+            } else {
+                self.buf.drain(..2);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crc_check_value() {
+        assert_eq!(crc32(b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn text_frame_matches_firmware_layout() {
+        let f = text(&Text {
+            text: "Hi",
+            fg: [255, 255, 255],
+            bg: [0, 0, 0],
+            size: 64,
+            scroll: true,
+        });
+        assert_eq!(&f[..7], b"DM\x01\x0b\x00\x00\x00");
+        assert_eq!(&f[7..16], &[255, 255, 255, 0, 0, 0, 64, 0, 1]);
+        assert_eq!(&f[16..18], b"Hi");
+        assert_eq!(f.len(), 7 + 11 + 4);
+    }
+
+    #[test]
+    fn image_round_trip() {
+        let im = Image {
+            width: 2,
+            height: 1,
+            palette: vec![[255, 0, 0], [0, 0, 255]],
+            frames: vec![(100, vec![0, 1]), (200, vec![1, 0])],
+            background: [9, 9, 9],
+        };
+        let f = image(&im).unwrap();
+        let p = &f[7..f.len() - 4];
+        assert_eq!(&p[..11], &[2, 0, 1, 0, 2, 0, 2, 0, 9, 9, 9]);
+        let raw = miniz_oxide::inflate::decompress_to_vec_zlib(&p[11..]).unwrap();
+        assert_eq!(raw, [255, 0, 0, 0, 0, 255, 100, 0, 0, 1, 200, 0, 1, 0]);
+    }
+
+    #[test]
+    fn image_refuses_bad_index_and_size() {
+        let mut im = Image {
+            width: 1,
+            height: 1,
+            palette: vec![[0; 3]],
+            frames: vec![(0, vec![1])],
+            ..Default::default()
+        };
+        assert_eq!(image(&im), Err(EncodeError::Invalid));
+        im.frames[0].1[0] = 0;
+        im.width = 801;
+        assert_eq!(image(&im), Err(EncodeError::Invalid));
+        let big = Image {
+            width: 800,
+            height: 480,
+            palette: vec![[0; 3]],
+            frames: vec![(0, vec![0; 800 * 480]); 9],
+            ..Default::default()
+        };
+        assert_eq!(image(&big), Err(EncodeError::TooLarge));
+    }
+
+    #[test]
+    fn result_reader_splits_and_resyncs() {
+        // The bytes of dm_result_frame(DM_ERR_BUSY) from the firmware test.
+        let ok = frame(RESULT, &[0]);
+        let busy = frame(RESULT, &[5]);
+        let mut r = ResultReader::default();
+        let mut stream = vec![0x44, 0x00, 0x13];
+        stream.extend_from_slice(&ok);
+        stream.extend_from_slice(&busy[..5]);
+        assert_eq!(r.push(&stream), vec![Status::Ok]);
+        assert_eq!(r.push(&busy[5..]), vec![Status::Busy]);
+        let mut bad = frame(RESULT, &[0]);
+        bad[7] = 1;
+        assert!(r.push(&bad).is_empty());
+        assert_eq!(r.push(&ok), vec![Status::Ok]);
+    }
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.DoorMoji" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/surface</item>
+    </style>
+    <!-- theme.rs DARK.surface: no white flash before the first frame. -->
+    <color name="surface">#272720</color>
+    <color name="icon_background">#1B1B25</color>
+</resources>

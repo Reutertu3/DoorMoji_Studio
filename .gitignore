@@ -1,0 +1,8 @@
+/target
+*.keystore
+*.apk
+*.idsig
+.idea/
+.vscode/
+*.swp
+.DS_Store
