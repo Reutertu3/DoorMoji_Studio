@@ -375,6 +375,7 @@ pub fn primary(text: &str) -> egui::Button<'_> {
 pub enum Icon {
     Close,
     Plus,
+    Minus,
     Undo,
     Trash,
     Up,
@@ -426,6 +427,7 @@ pub fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon, color
             lines(&[(8.0, 2.0), (8.0, 14.0)]);
             lines(&[(2.0, 8.0), (14.0, 8.0)]);
         }
+        Icon::Minus => lines(&[(2.0, 8.0), (14.0, 8.0)]),
         Icon::Undo => {
             lines(&[(13.0, 14.0), (13.0, 8.0), (11.0, 6.0), (3.0, 6.0)]);
             lines(&[(6.0, 3.0), (3.0, 6.0), (6.0, 9.0)]);
@@ -494,6 +496,55 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, name: &str, tint: Option<Color
     };
     paint_icon(ui.painter(), rect.center(), icon, color);
     response.on_hover_text(name)
+}
+
+/// An icon button that acts once when pressed, and again every 0.1 s after 0.4 s while it stays pressed.
+fn repeat_button(ui: &mut egui::Ui, icon: Icon, name: &str) -> bool {
+    let r = icon_button(ui, icon, name, None);
+    let now = ui.input(|i| i.time);
+    let held: Option<(f64, f64)> = ui.data(|d| d.get_temp(r.id)); // (pressed at, last step at)
+    if r.is_pointer_button_down_on() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        let (fire, state) = match held {
+            None => (true, (now, now)),
+            Some((at, last)) if now - at > 0.4 && now - last > 0.1 => (true, (at, now)),
+            Some(s) => (false, s),
+        };
+        ui.data_mut(|d| d.insert_temp(r.id, state));
+        return fire;
+    }
+    if held.is_some() {
+        ui.data_mut(|d| d.remove::<(f64, f64)>(r.id));
+        return false;
+    }
+    r.clicked() // the keyboard
+}
+
+/// A value with − and + buttons, between the limits of `range`. `step` gives the step from the value; `text` shows the
+/// value. No number field: it needs the system keyboard, and steps are enough here. Returns true on a change.
+pub fn stepper(
+    ui: &mut egui::Ui,
+    value: &mut u32,
+    range: std::ops::RangeInclusive<u32>,
+    step: impl Fn(u32) -> u32,
+    text: &str,
+) -> bool {
+    let old = *value;
+    ui.spacing_mut().item_spacing.x = SPACE_1;
+    ui.add_enabled_ui(old > *range.start(), |ui| {
+        if repeat_button(ui, Icon::Minus, "Less") {
+            let s = step(old.saturating_sub(1));
+            *value = (old.saturating_sub(1) / s * s).max(*range.start());
+        }
+    });
+    ui.add(egui::Label::new(text).selectable(false));
+    ui.add_enabled_ui(old < *range.end(), |ui| {
+        if repeat_button(ui, Icon::Plus, "More") {
+            let s = step(old);
+            *value = ((old / s + 1) * s).min(*range.end());
+        }
+    });
+    *value != old
 }
 
 /// A button with a symbol before its label.

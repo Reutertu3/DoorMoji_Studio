@@ -404,24 +404,8 @@ impl Studio {
                             ui.horizontal(|ui| {
                                 let s = &mut self.seq[i].step;
                                 ui.label(theme::caption("Show for"));
-                                let mut secs = f64::from(s.hold_ms) / 1000.0;
-                                let hold = egui::DragValue::new(&mut secs)
-                                    .range(0.5..=86_400.0)
-                                    .speed(0.1)
-                                    .max_decimals(1)
-                                    .suffix(" s");
-                                if ui.add(hold).changed() {
-                                    s.hold_ms = (secs * 1000.0) as u32;
-                                }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui
-                                        .button(tr("Edit"))
-                                        .on_hover_text(tr("Change this screen on the Screen page"))
-                                        .clicked()
-                                    {
-                                        op = Some(Op::Edit(i));
-                                    }
-                                });
+                                let text = hold_text(s.hold_ms);
+                                theme::stepper(ui, &mut s.hold_ms, sequence::HOLD_MS, hold_step, &text);
                             });
                         });
                     });
@@ -439,13 +423,23 @@ impl Studio {
                             .response
                             .on_hover_text(tr("The transition to this screen"));
                         if s.transition != Transition::Cut {
-                            ui.add(
-                                egui::DragValue::new(&mut s.transition_ms)
-                                    .range(sequence::TRANSITION_MS)
-                                    .speed(10)
-                                    .suffix(" ms"),
-                            )
-                            .on_hover_text(tr("The time of the transition"));
+                            let mut ms = u32::from(s.transition_ms);
+                            let range =
+                                u32::from(*sequence::TRANSITION_MS.start())..=u32::from(*sequence::TRANSITION_MS.end());
+                            let text = format!("{ms} ms");
+                            if theme::stepper(ui, &mut ms, range, |_| 100, &text) {
+                                s.transition_ms = ms as u16;
+                            }
+                        }
+                    });
+                    // The actions in a row of their own: on a phone, the steppers need the full width.
+                    ui.horizontal(|ui| {
+                        if ui
+                            .button(tr("Edit"))
+                            .on_hover_text(tr("Change this screen on the Screen page"))
+                            .clicked()
+                        {
+                            op = Some(Op::Edit(i));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = theme::SPACE_1;
@@ -558,5 +552,48 @@ impl Studio {
         (self.seq_selected, self.editing) = (None, None);
         self.seq_changed();
         self.note(ui, true, trf("Loaded the preset {}.", &[&name]));
+    }
+}
+
+/// The step of the hold time: finer for short times.
+fn hold_step(ms: u32) -> u32 {
+    if ms < 10_000 {
+        500
+    } else if ms < 60_000 {
+        1000
+    } else if ms < 600_000 {
+        10_000
+    } else {
+        60_000
+    }
+}
+
+/// A hold time as the stepper shows it: "4.5 s", "12 s" or "5 min 30 s".
+fn hold_text(ms: u32) -> String {
+    if ms < 10_000 {
+        format!("{:.1} s", f64::from(ms) / 1000.0)
+    } else if ms < 60_000 {
+        format!("{} s", ms / 1000)
+    } else if ms.is_multiple_of(60_000) {
+        format!("{} min", ms / 60_000)
+    } else {
+        format!("{} min {} s", ms / 60_000, ms % 60_000 / 1000)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hold_steps_and_text() {
+        assert_eq!(
+            (hold_step(500), hold_step(10_000), hold_step(60_000), hold_step(600_000)),
+            (500, 1000, 10_000, 60_000)
+        );
+        assert_eq!(hold_text(4500), "4.5 s");
+        assert_eq!(hold_text(12_000), "12 s");
+        assert_eq!(hold_text(330_000), "5 min 30 s");
+        assert_eq!(hold_text(3_600_000), "60 min");
     }
 }

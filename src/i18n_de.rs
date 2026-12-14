@@ -316,4 +316,6 @@ const DE: &[(&str, &str)] = &[
     ("Reset", "Zurücksetzen"),
     ("The colours of the DoorMoji are set.", "Die Farben des DoorMoji sind eingestellt."),
     ("Update the DoorMoji firmware to 0.2.1 or later.", "Aktualisiere die DoorMoji-Firmware auf 0.2.1 oder neuer."),
+    ("Less", "Weniger"),
+    ("More", "Mehr"),
 ];
