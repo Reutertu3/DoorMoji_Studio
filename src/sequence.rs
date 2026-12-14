@@ -471,8 +471,9 @@ pub fn transition(kind: Transition, from: &RgbaImage, to: &RgbaImage, t: f32) ->
             Rgba([m(0), m(1), m(2), 255])
         }
         // The new screen pushes the old one out to the left.
+        // Ease in and out (smoothstep), as in main/seq.c of the firmware.
         Transition::Slide => {
-            let off = (t * w as f32) as u32;
+            let off = (t * t * (3.0 - 2.0 * t) * w as f32) as u32;
             if x + off < w {
                 *from.get_pixel(x + off, y)
             } else {
