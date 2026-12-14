@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use egui::{Color32, RichText, TextureHandle, TextureOptions, Vec2, vec2};
 
+use crate::i18n::{self, Lang, tr, trf};
 use crate::link::{Conn, Shared};
 use crate::media::{self, Fit, Loaded};
 use crate::proto::{self, Rgb};
@@ -56,7 +57,19 @@ pub struct Settings {
     pub transport: Transport,
     pub simulator: String,
     pub brightness: u8,
+    pub lang: Lang,
+    /// Connect again after a lost link, and at the start when a display was connected before (`known`).
+    pub auto: bool,
+    pub known: bool,
+    /// The labels of the quick statuses that this app sent to the display; empty: the built-in one.
+    pub labels: [String; proto::PRESETS],
 }
+
+/// The built-in quick statuses of the firmware (`DM_QUICK_STATUSES`).
+const BUILT_IN: [&str; proto::PRESETS] = ["Come in", "Busy", "Do not disturb", "Back soon", "Away", "In a meeting"];
+
+/// The waits before each automatic connection attempt (s); the last one repeats.
+const RECONNECT: [f64; 6] = [0.5, 2.0, 5.0, 10.0, 30.0, 60.0];
 
 impl Settings {
     /// A small `key=value` file. Unknown or bad lines keep the default.
@@ -76,6 +89,15 @@ impl Settings {
                 ("transport", "simulator") => s.transport = Transport::Simulator,
                 ("simulator", a) if !a.is_empty() => s.simulator = a.into(),
                 ("brightness", b) => s.brightness = b.parse().unwrap_or(s.brightness),
+                ("lang", "en") => s.lang = Lang::En,
+                ("lang", "de") => s.lang = Lang::De,
+                ("auto", v) => s.auto = v == "1",
+                ("known", v) => s.known = v == "1",
+                (k, v) if k.starts_with("label") => {
+                    if let Some(l) = k[5..].parse::<usize>().ok().and_then(|i| s.labels.get_mut(i)) {
+                        *l = v.chars().filter(|c| !c.is_control()).collect();
+                    }
+                }
                 _ => {}
             }
         }
@@ -93,10 +115,17 @@ impl Settings {
             Transport::Simulator => "simulator",
             Transport::Web => "web",
         };
-        let text = format!(
-            "look={look}\ntransport={transport}\nsimulator={}\nbrightness={}\n",
-            self.simulator, self.brightness
+        let lang = if self.lang == Lang::De { "de" } else { "en" };
+        let mut text = format!(
+            "look={look}\ntransport={transport}\nsimulator={}\nbrightness={}\nlang={lang}\nauto={}\nknown={}\n",
+            self.simulator,
+            self.brightness,
+            u8::from(self.auto),
+            u8::from(self.known)
         );
+        for (i, l) in self.labels.iter().enumerate() {
+            text += &format!("label{i}={l}\n");
+        }
         if let Err(e) = store::write(path, text.as_bytes()) {
             log::warn!("settings not saved: {e}");
         }
@@ -126,6 +155,8 @@ const NOTICE_TIME: f64 = 4.0;
 /// A step of the sequence, its thumbnail and its decoded content (None in the option: damaged payload).
 struct SeqItem {
     step: Step,
+    /// The screen as the Screen page made it (layers, pixels), for Edit. None: from a preset file.
+    saved: Option<crate::scene::Saved>,
     thumb: Option<TextureHandle>,
     decoded: Option<Option<Arc<Decoded>>>,
 }
@@ -134,6 +165,7 @@ impl SeqItem {
     fn new(step: Step) -> Self {
         SeqItem {
             step,
+            saved: None,
             thumb: None,
             decoded: None,
         }
@@ -245,6 +277,18 @@ pub struct Studio {
     seq_fx: Option<(usize, crate::effects::Clock)>,
 
     new_pin: String,
+    new_name: String,
+    /// The quick status that the Settings page edits, and the label for it.
+    preset_slot: usize,
+    preset_label: String,
+    /// The step of the sequence that the Screen page edits: Update replaces it.
+    editing: Option<usize>,
+
+    /// The user ended the link: no automatic connection until Connect.
+    user_offline: bool,
+    /// The time of the next automatic connection attempt, and the attempts since the last link.
+    retry: Option<f64>,
+    attempts: usize,
 }
 
 fn rgb(c: Color32) -> Rgb {
@@ -268,11 +312,19 @@ impl Studio {
             },
             simulator: default_simulator.into(),
             brightness: 200,
+            lang: if std::env::var("LANG").is_ok_and(|l| l.starts_with("de")) {
+                Lang::De
+            } else {
+                Lang::En
+            },
+            auto: true,
+            known: false,
+            labels: Default::default(),
         };
         let mut settings = Settings::load(&settings_path, default.clone());
-        if platform != Platform::Android || settings.transport == Transport::Web {
-            settings.transport = default.transport;
-        }
+        // The simulator is a test bench for the desktop build only.
+        settings.transport = default.transport;
+        i18n::set(settings.lang);
         let mut studio = Studio {
             shared,
             settings,
@@ -328,6 +380,13 @@ impl Studio {
             fx: None,
             seq_fx: None,
             new_pin: String::new(),
+            new_name: String::new(),
+            preset_slot: 0,
+            preset_label: String::new(),
+            editing: None,
+            user_offline: false,
+            retry: None,
+            attempts: 0,
         };
         studio.history = load_history(&studio.history_path());
         studio.presets = list_presets(&studio.presets_dir(), SEQ_EXT);
@@ -462,6 +521,7 @@ impl Studio {
     }
 
     fn connect(&mut self, actions: &mut Vec<Action>) {
+        self.shared.update(|s| s.message = None);
         match self.settings.transport {
             Transport::Simulator => self.shared.tcp_connect(self.settings.simulator.trim().to_string()),
             Transport::Bluetooth => actions.push(Action::BleConnect),
@@ -470,11 +530,41 @@ impl Studio {
     }
 
     fn disconnect(&mut self, actions: &mut Vec<Action>) {
+        self.user_offline = true;
+        self.retry = None;
         self.shared.tcp_disconnect();
         match self.platform {
             Platform::Android => actions.push(Action::BleDisconnect),
             Platform::Web => self.shared.set_conn(Conn::Offline, ""),
             Platform::Desktop => {}
+        }
+    }
+
+    /// Connects again without a tap: after a lost link, and at the start if a display was connected before. The
+    /// waits grow ([`RECONNECT`]), so a display that is off costs little.
+    fn auto_connect(&mut self, ctx: &egui::Context, actions: &mut Vec<Action>) {
+        let conn = self.shared.state().conn;
+        if conn == Conn::Ready {
+            (self.attempts, self.retry, self.user_offline) = (0, None, false);
+            if !self.settings.known {
+                self.settings.known = true;
+                self.settings.save(&self.settings_path);
+            }
+            return;
+        }
+        if conn != Conn::Offline || !self.settings.auto || !self.settings.known || self.user_offline {
+            self.retry = None;
+            return;
+        }
+        let now = ctx.input(|i| i.time);
+        match self.retry {
+            None => self.retry = Some(now + RECONNECT[self.attempts.min(RECONNECT.len() - 1)]),
+            Some(t) if now >= t => {
+                self.retry = None;
+                self.attempts += 1;
+                self.connect(actions);
+            }
+            Some(t) => ctx.request_repaint_after(Duration::from_secs_f64((t - now).min(1.0))),
         }
     }
 
@@ -493,7 +583,7 @@ impl Studio {
                     if self.confirm_button(ui, &id, "Delete the preset", Some(Icon::Trash)) {
                         delete = Some(name.clone());
                     }
-                    if ui.button("Load").clicked() {
+                    if ui.button(tr("Load")).clicked() {
                         load = Some(name.clone());
                     }
                 });
@@ -524,16 +614,16 @@ impl Studio {
         let now = ui.input(|i| i.time);
         let armed = self.armed(id, now);
         let r = if armed {
-            let b = egui::Button::new(RichText::new("Confirm?").color(Color32::BLACK))
+            let b = egui::Button::new(RichText::new(tr("Confirm?")).color(Color32::BLACK))
                 .fill(theme::confirm_fill())
                 .min_size(vec2(0.0, theme::CONTROL_HEIGHT));
             ui.ctx()
                 .request_repaint_after(Duration::from_secs_f64(theme::CONFIRM_TIME));
-            ui.add(b).on_hover_text(label)
+            ui.add(b).on_hover_text(tr(label))
         } else if let Some(icon) = icon {
             theme::icon_button(ui, icon, label, None)
         } else {
-            ui.button(label)
+            ui.button(tr(label))
         };
         if r.clicked() {
             if armed {
@@ -591,6 +681,7 @@ impl Studio {
             }
         }
 
+        self.auto_connect(ctx, &mut actions);
         self.refresh_composed(ctx);
         if self.seq_full && self.page == Page::Sequence && !self.seq.is_empty() {
             self.sequence_full_screen(ui);
@@ -633,12 +724,13 @@ impl Studio {
                     };
                     let (word, c) = match (conn, sending) {
                         (Conn::Ready, Some((done, total, _))) => {
-                            (format!("Sending {} %", done * 100 / total.max(1)), theme::command())
+                            (trf("Sending {} %", &[&(done * 100 / total.max(1))]), theme::command())
                         }
                         (Conn::Ready, None) => ("Connected".into(), theme::engaged()),
                         (Conn::Scanning, _) => ("Searching".into(), theme::caution()),
                         (Conn::Connecting, _) => ("Connecting".into(), theme::caution()),
                         (Conn::Pairing, _) => ("Pairing".into(), theme::caution()),
+                        (Conn::Offline, _) if self.retry.is_some() => ("Reconnecting".into(), theme::caution()),
                         (Conn::Offline, _) => ("Offline".into(), theme::muted()),
                     };
                     theme::chip(ui, &word, c);
@@ -646,14 +738,15 @@ impl Studio {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if conn == Conn::Offline {
                             if ui.add(theme::primary("Connect")).clicked() {
+                                (self.user_offline, self.attempts) = (false, 0);
                                 self.connect(actions);
                             }
-                        } else if ui.button("Disconnect").clicked() {
+                        } else if ui.button(tr("Disconnect")).clicked() {
                             self.disconnect(actions);
                         }
                         let name = if peer.is_empty() {
                             match conn {
-                                Conn::Offline => "No display".to_string(),
+                                Conn::Offline => tr("No display").to_string(),
                                 _ => String::new(),
                             }
                         } else {
@@ -699,15 +792,23 @@ impl Studio {
         };
         let label = if sending { "Sending…" } else { label };
         let size = vec2(ui.available_width(), theme::CONTROL_HEIGHT);
-        ui.add_enabled_ui(ready && ready_to_send && !sending, |ui| ui.add_sized(size, theme::primary(label)))
-            .inner
-            .clicked()
+        ui.add_enabled_ui(ready && ready_to_send && !sending, |ui| {
+            ui.add_sized(size, theme::primary(label))
+        })
+        .inner
+        .clicked()
     }
 
     /// The last result of the link, else a notice of the app. One line above the buttons of the action bar.
     fn status_line(&self, ui: &mut egui::Ui, problem: Option<&str>) {
         let now = ui.input(|i| i.time);
-        let link = self.shared.state().message.clone();
+        // Automatic attempts do not show their errors: the bar says Reconnecting.
+        let link = self
+            .shared
+            .state()
+            .message
+            .clone()
+            .filter(|(ok, _)| *ok || self.retry.is_none());
         let notice = self
             .notice
             .as_ref()
@@ -739,88 +840,188 @@ impl Studio {
                         ui.set_max_width(ui.available_width().min(theme::PAGE_MAX));
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                             theme::title(ui, "Settings");
-
-                            theme::section(ui, "Display");
-                            theme::field(ui, "Brightness", |ui| {
-                                ui.spacing_mut().slider_width = (ui.available_width() - 72.0).max(80.0);
-                                let r = ui.add(egui::Slider::new(&mut self.settings.brightness, 0..=255));
-                                if (r.drag_stopped() || (r.changed() && !r.dragged())) && ready {
-                                    self.send(proto::brightness(self.settings.brightness), actions);
+                            theme::group(ui, "Display", |ui| self.display_settings(ui, ready, actions));
+                            theme::group(ui, "Quick statuses", |ui| self.quick_statuses(ui, ready, actions));
+                            theme::group(ui, "Connection", |ui| {
+                                ui.checkbox(&mut self.settings.auto, tr("Connect automatically"));
+                                ui.label(theme::caption(
+                                    "Connects again when the link is lost, and at the start of the app.",
+                                ));
+                                if self.settings.transport == Transport::Simulator {
+                                    theme::field(ui, "Simulator address", |ui| {
+                                        theme::text_line(ui, &mut self.settings.simulator, |t, _| {
+                                            t.desired_width(f32::INFINITY)
+                                        });
+                                    });
+                                    ui.label(theme::caption(
+                                        "Start sim/build/doormoji-sim of the DoorMoji firmware on the computer.",
+                                    ));
                                 }
                             });
-                            theme::field(ui, "New PIN of the display", |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.new_pin)
-                                            .password(true)
-                                            .char_limit(*proto::PIN_LEN.end())
-                                            .hint_text("4 to 8 digits")
-                                            .desired_width((ui.available_width() - 72.0).max(80.0)),
-                                    );
-                                    let frame = proto::pin(&self.new_pin);
-                                    let set = ui.add_enabled(ready && frame.is_some(), egui::Button::new("Set"));
-                                    if let (true, Some(f)) = (set.clicked(), frame) {
-                                        self.new_pin.clear();
-                                        self.send(f, actions);
-                                    }
-                                });
-                            });
-                            ui.label(theme::caption(
-                                "The PIN protects the Settings page of the touch menu and the web page of the \
-                                 DoorMoji. The old PIN is not necessary.",
-                            ));
-                            if !ready {
-                                ui.label(theme::caption("Connect to a DoorMoji to change these values."));
-                            }
-
-                            theme::section(ui, "Connection");
-                            if self.platform == Platform::Android {
-                                theme::field(ui, "Link", |ui| {
+                            theme::group(ui, "Appearance", |ui| {
+                                theme::field(ui, "Theme", |ui| {
                                     theme::tabs(
                                         ui,
-                                        &mut self.settings.transport,
-                                        &[(Transport::Bluetooth, "Bluetooth"), (Transport::Simulator, "Simulator")],
+                                        &mut self.settings.look,
+                                        &[(Look::Dark, "Dark"), (Look::Bright, "Bright"), (Look::Glass, "Glass")],
                                     );
                                 });
-                            }
-                            if self.settings.transport == Transport::Simulator {
-                                theme::field(ui, "Simulator address", |ui| {
-                                    ui.add(
-                                        egui::TextEdit::singleline(&mut self.settings.simulator)
-                                            .desired_width(f32::INFINITY),
+                                theme::field(ui, "Language", |ui| {
+                                    theme::tabs(
+                                        ui,
+                                        &mut self.settings.lang,
+                                        &[(Lang::En, "English"), (Lang::De, "Deutsch")],
                                     );
                                 });
-                                ui.label(theme::caption(
-                                    "Start sim/build/doormoji-sim of the DoorMoji firmware on the computer.",
-                                ));
-                            }
-
-                            theme::section(ui, "Appearance");
-                            theme::field(ui, "Theme", |ui| {
-                                theme::tabs(
-                                    ui,
-                                    &mut self.settings.look,
-                                    &[(Look::Dark, "Dark"), (Look::Bright, "Bright"), (Look::Glass, "Glass")],
-                                );
                             });
-
-                            theme::section(ui, "About");
-                            ui.label(theme::caption(format!(
-                                "DoorMoji Studio {} · display {} × {}",
-                                env!("CARGO_PKG_VERSION"),
-                                proto::WIDTH,
-                                proto::HEIGHT
-                            )));
+                            theme::group(ui, "About", |ui| {
+                                ui.label(theme::caption(trf(
+                                    "DoorMoji Studio {} · display {} × {}",
+                                    &[&env!("CARGO_PKG_VERSION"), &proto::WIDTH, &proto::HEIGHT],
+                                )));
+                            });
                         });
                     });
                 });
             });
-        if before.transport != self.settings.transport {
-            self.disconnect(actions);
+        if before.lang != self.settings.lang {
+            i18n::set(self.settings.lang);
         }
         if before != self.settings {
             self.settings.save(&self.settings_path);
         }
+    }
+
+    /// Name, brightness and PIN of the display.
+    fn display_settings(&mut self, ui: &mut egui::Ui, ready: bool, actions: &mut Vec<Action>) {
+        if !ready {
+            ui.label(theme::caption("Connect to a DoorMoji to change these values."));
+        }
+        theme::field(ui, "Name", |ui| {
+            ui.horizontal(|ui| {
+                let peer = self.shared.state().peer.clone();
+                theme::text_line(ui, &mut self.new_name, |t, ui| {
+                    t.char_limit(proto::NAME_MAX)
+                        .hint_text(if peer.is_empty() { "DoorMoji".to_string() } else { peer })
+                        .desired_width(theme::room_beside(ui, tr("Rename")))
+                });
+                let frame = proto::rename(self.new_name.trim());
+                if ui
+                    .add_enabled(ready && frame.is_some(), egui::Button::new(tr("Rename")))
+                    .clicked()
+                    && let Some(f) = frame
+                {
+                    self.new_name.clear();
+                    self.send(f, actions);
+                }
+            });
+        });
+        ui.label(theme::caption(
+            "The name in the Bluetooth list and on the network: 1 to 24 bytes. The app finds the display also with a new name.",
+        ));
+        theme::field(ui, "Brightness", |ui| {
+            ui.spacing_mut().slider_width = (ui.available_width() - 72.0).max(80.0);
+            let r = ui.add(egui::Slider::new(&mut self.settings.brightness, 0..=255));
+            if (r.drag_stopped() || (r.changed() && !r.dragged())) && ready {
+                self.send(proto::brightness(self.settings.brightness), actions);
+            }
+        });
+        theme::field(ui, "New PIN of the display", |ui| {
+            ui.horizontal(|ui| {
+                theme::text_line(ui, &mut self.new_pin, |t, ui| {
+                    t.password(true)
+                        .char_limit(*proto::PIN_LEN.end())
+                        .hint_text(tr("4 to 8 digits"))
+                        .desired_width(theme::room_beside(ui, tr("Set")))
+                });
+                let frame = proto::pin(&self.new_pin);
+                if ui
+                    .add_enabled(ready && frame.is_some(), egui::Button::new(tr("Set")))
+                    .clicked()
+                    && let Some(f) = frame
+                {
+                    self.new_pin.clear();
+                    self.send(f, actions);
+                }
+            });
+        });
+        ui.label(theme::caption(
+            "The PIN protects the Settings page of the touch menu and the web page of the DoorMoji. The old PIN is \
+             not necessary.",
+        ));
+    }
+
+    fn preset_name(&self, i: usize) -> String {
+        match self.settings.labels[i].as_str() {
+            "" => BUILT_IN[i].into(),
+            l => l.into(),
+        }
+    }
+
+    /// The 6 buttons of the Show page of the touch menu: each one gets the screen of the Screen page and a label.
+    fn quick_statuses(&mut self, ui: &mut egui::Ui, ready: bool, actions: &mut Vec<Action>) {
+        ui.label(theme::caption(
+            "The six buttons of the touch menu and of the web page. Make a screen on the Screen page, then save it \
+             here as a quick status.",
+        ));
+        let names: Vec<String> = (0..proto::PRESETS)
+            .map(|i| format!("{}  {}", i + 1, self.preset_name(i)))
+            .collect();
+        let options: Vec<(usize, &str)> = names.iter().enumerate().map(|(i, n)| (i, n.as_str())).collect();
+        let before = self.preset_slot;
+        theme::segmented(ui, &mut self.preset_slot, &options);
+        if before != self.preset_slot || (self.preset_label.is_empty() && !ui.ctx().text_edit_focused()) {
+            self.preset_label = self.settings.labels[self.preset_slot].clone();
+        }
+        theme::field(ui, "Label", |ui| {
+            theme::text_line(ui, &mut self.preset_label, |t, _| {
+                t.char_limit(proto::NAME_MAX)
+                    .hint_text(BUILT_IN[self.preset_slot])
+                    .desired_width(f32::INFINITY)
+            });
+        });
+        let msg = self.message();
+        let label = self.preset_label.trim().to_string();
+        let frame = match &msg {
+            Some(Ok(f)) => proto::unframe(f).and_then(|(kind, p)| proto::preset(self.preset_slot, &label, kind, p)),
+            _ => None,
+        };
+        let too_large = matches!(&msg, Some(Ok(f)) if f.len() > proto::PRESET_MAX + 11);
+        ui.add_space(theme::SPACE_2);
+        ui.horizontal_wrapped(|ui| {
+            let save = ui.add_enabled(
+                ready && frame.is_some(),
+                theme::primary("Save the Screen page here").min_size(vec2(0.0, theme::CONTROL_HEIGHT)),
+            );
+            if save.clicked()
+                && let Some(f) = frame
+            {
+                self.settings.labels[self.preset_slot] = label.clone();
+                self.send(f, actions);
+            }
+            let id = format!("preset-reset-{}", self.preset_slot);
+            if ui
+                .add_enabled_ui(ready, |ui| {
+                    self.confirm_button(ui, &id, "Back to the built-in one", None)
+                })
+                .inner
+                && let Some(f) = proto::preset_reset(self.preset_slot)
+            {
+                self.settings.labels[self.preset_slot].clear();
+                self.preset_label.clear();
+                self.send(f, actions);
+            }
+        });
+        let hint = if too_large {
+            "The screen is too large for a quick status (164 KB). Use a smaller image or fewer colours."
+        } else if label.is_empty() {
+            "Type a label for the button."
+        } else if !matches!(msg, Some(Ok(_))) {
+            "The Screen page has no screen yet."
+        } else {
+            "A tap on the button shows the screen: text, image or layers, with its effects."
+        };
+        ui.label(theme::caption(hint));
     }
 }
 
@@ -961,6 +1162,17 @@ mod tests {
             transport: Transport::Bluetooth,
             simulator: "1.2.3.4:5".into(),
             brightness: 7,
+            lang: Lang::De,
+            auto: false,
+            known: true,
+            labels: [
+                "Lunch".into(),
+                String::new(),
+                "Zurück 😀".into(),
+                String::new(),
+                String::new(),
+                "x=y".into(),
+            ],
         };
         s.save(&path);
         let d = Settings {
@@ -968,6 +1180,10 @@ mod tests {
             transport: Transport::Simulator,
             simulator: String::new(),
             brightness: 0,
+            lang: Lang::En,
+            auto: true,
+            known: false,
+            labels: Default::default(),
         };
         assert_eq!(Settings::load(&path, d), s);
         let _ = std::fs::remove_file(path);
@@ -998,6 +1214,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
 
         assert_eq!(preset_path(&dir, "Lunch/../x?", SEQ_EXT), dir.join("Lunch____x_.dmseq"));
-        assert_eq!(preset_path(&dir, "Mittag Pause-2", SCREEN_EXT), dir.join("Mittag Pause-2.dmscr"));
+        assert_eq!(
+            preset_path(&dir, "Mittag Pause-2", SCREEN_EXT),
+            dir.join("Mittag Pause-2.dmscr")
+        );
     }
 }

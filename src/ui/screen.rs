@@ -11,6 +11,7 @@ use super::{
 };
 use crate::effects::{self, Clock};
 use crate::emotes::{self, EMOTES, PALETTE};
+use crate::i18n::{tr, trf};
 use crate::media::Fit;
 use crate::proto::{self, Image, Rgb};
 use crate::scene::{self, Content, Kind, Layer, Saved};
@@ -70,13 +71,17 @@ impl Studio {
         let names: Vec<&str> = self
             .effect_list()
             .iter()
-            .filter_map(|&(id, _)| effects::Kind::from_id(id).map(|k| k.name()))
+            .filter_map(|&(id, _)| effects::Kind::from_id(id).map(|k| tr(k.name())))
             .collect();
-        let summary = if names.is_empty() { "None".into() } else { names.join(" + ") };
+        let summary = if names.is_empty() {
+            "None".into()
+        } else {
+            names.join(" + ")
+        };
         theme::fold(ui, "effects", "Effects", &summary, |ui| self.effect_slots(ui));
     }
 
-    /// Up to two effects, each with its amount. A preset fills both.
+    /// Up to two effects, each in its own frame with its amount. A combination fills both.
     fn effect_slots(&mut self, ui: &mut egui::Ui) {
         let kinds = [
             effects::Kind::Snow,
@@ -84,40 +89,45 @@ impl Studio {
             effects::Kind::Sparkle,
             effects::Kind::Lights,
         ];
+        ui.label(theme::caption(
+            "Up to two effects above the screen. The display draws them live: more effects or a higher amount \
+             can lower its frame rate.",
+        ));
         for slot in 0..self.effects.len() {
             if slot > 0 && self.effects[slot - 1].is_none() {
                 break;
             }
-            let label = format!("Effect {}", slot + 1);
-            let mut id = self.effects[slot].map(|(id, _)| id);
-            let mut options = vec![(None, "None")];
-            options.extend(kinds.iter().map(|&k| (Some(k as u8), k.name())));
-            theme::field(ui, &label, |ui| theme::segmented(ui, &mut id, &options));
-            let amount = self.effects[slot].map_or(6, |(_, a)| a);
-            self.effects[slot] = id.map(|id| (id, amount));
-            if let Some((_, amount)) = &mut self.effects[slot] {
-                theme::field(ui, "Amount", |ui| {
-                    ui.add(egui::Slider::new(amount, proto::EFFECT_AMOUNT))
-                });
-            }
+            let heading = if slot == 0 { "First effect" } else { "Second effect" };
+            theme::group(ui, heading, |ui| {
+                let mut id = self.effects[slot].map(|(id, _)| id);
+                let mut options = vec![(None, "None")];
+                options.extend(kinds.iter().map(|&k| (Some(k as u8), k.name())));
+                theme::segmented(ui, &mut id, &options);
+                let amount = self.effects[slot].map_or(6, |(_, a)| a);
+                self.effects[slot] = id.map(|id| (id, amount));
+                if let Some((id, amount)) = &mut self.effects[slot] {
+                    let name = effects::Kind::from_id(*id).map_or("", |k| k.name());
+                    theme::field(ui, &trf("Amount of {}: 1 little, 10 much", &[&tr(name)]), |ui| {
+                        ui.spacing_mut().slider_width = (ui.available_width() - 72.0).max(80.0);
+                        ui.add(egui::Slider::new(amount, proto::EFFECT_AMOUNT))
+                    });
+                }
+            });
         }
         // An empty first slot takes the second effect.
         if self.effects[0].is_none() {
             self.effects.rotate_left(1);
         }
-        theme::field(ui, "Combinations", |ui| {
+        theme::group(ui, "Combinations", |ui| {
+            ui.label(theme::caption("Sets both effects at once."));
             ui.horizontal_wrapped(|ui| {
                 for (i, (name, list)) in effects::PRESETS.iter().enumerate() {
-                    if list.len() > 1 && ui.button(*name).clicked() {
+                    if list.len() > 1 && ui.button(tr(name)).clicked() {
                         self.set_effect_preset(i);
                     }
                 }
             });
         });
-        ui.label(theme::caption(
-            "Up to two effects above the screen. The display draws them live: more effects or a higher amount \
-             can lower its frame rate.",
-        ));
     }
 
     /// Save the screen of the Text, Pixel or Layers mode with its effects; load it again later.
@@ -126,20 +136,21 @@ impl Studio {
             0 => String::new(),
             n => n.to_string(),
         };
-        theme::fold(ui, "saved-screens", "Saved screens", &summary, |ui| self.saved_screens(ui));
+        theme::fold(ui, "saved-screens", "Saved screens", &summary, |ui| {
+            self.saved_screens(ui)
+        });
     }
 
     fn saved_screens(&mut self, ui: &mut egui::Ui) {
         let saved = self.saved_screen();
         theme::field(ui, "Save this screen as", |ui| {
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.screen_name)
-                        .hint_text("Back soon")
-                        .desired_width((ui.available_width() - 72.0).max(80.0)),
-                );
+                theme::text_line(ui, &mut self.screen_name, |t, ui| {
+                    t.hint_text(tr("Back soon"))
+                        .desired_width(theme::room_beside(ui, tr("Save")))
+                });
                 let can = saved.is_some() && !self.screen_name.trim().is_empty();
-                if ui.add_enabled(can, egui::Button::new("Save")).clicked()
+                if ui.add_enabled(can, egui::Button::new(tr("Save"))).clicked()
                     && let Some(saved) = &saved
                 {
                     self.save_screen(ui, saved);
@@ -188,8 +199,8 @@ impl Studio {
         let name = self.screen_name.trim().to_string();
         let dir = self.presets_dir();
         match crate::store::write(&preset_path(&dir, &name, SCREEN_EXT), &saved.encode()) {
-            Ok(()) => self.note(ui, true, format!("Saved the screen {name}.")),
-            Err(e) => self.note(ui, false, format!("The screen is not saved: {e}")),
+            Ok(()) => self.note(ui, true, trf("Saved the screen {}.", &[&name])),
+            Err(e) => self.note(ui, false, trf("The screen is not saved: {}", &[&e])),
         }
         self.screen_presets = list_presets(&dir, SCREEN_EXT);
     }
@@ -197,10 +208,23 @@ impl Studio {
     fn load_screen(&mut self, ui: &egui::Ui, name: &str) {
         let data = crate::store::read(&preset_path(&self.presets_dir(), name, SCREEN_EXT)).ok();
         let Some(saved) = data.as_deref().and_then(Saved::decode) else {
-            return self.note(ui, false, format!("The screen {name} cannot be read."));
+            return self.note(ui, false, trf("The screen {} cannot be read.", &[&name]));
         };
+        self.apply_saved(saved);
+        self.screen_name = name.into();
+        self.note(ui, true, trf("Loaded the screen {}.", &[&name]));
+    }
+
+    /// A saved screen into its mode and the effect slots.
+    pub(super) fn apply_saved(&mut self, saved: Saved) {
         match saved.content {
-            Content::Text { text, size, fg, bg, scroll } => {
+            Content::Text {
+                text,
+                size,
+                fg,
+                bg,
+                scroll,
+            } => {
                 self.mode = Mode::Text;
                 (self.text, self.text_size, self.scroll) = (text, size, scroll);
                 (self.fg, self.bg) = (color(fg), color(bg));
@@ -219,8 +243,50 @@ impl Studio {
         }
         self.effects = std::array::from_fn(|i| saved.effects.get(i).copied());
         self.picking_emote = false;
-        self.screen_name = name.into();
-        self.note(ui, true, format!("Loaded the screen {name}."));
+    }
+
+    /// Step `i` of the sequence into the Screen page: Update screen then replaces it. A screen made in this session
+    /// comes back with its layers or pixels; else a text comes back as text and an image as image.
+    pub(super) fn edit_step(&mut self, i: usize) {
+        let Some(item) = self.seq.get(i) else { return };
+        let (mut kind, mut payload) = (item.step.kind, item.step.payload.clone());
+        let mut fx = Vec::new();
+        if kind == proto::EFFECT
+            && let Some((list, k, p)) = proto::parse_effect(&payload)
+        {
+            (fx, kind, payload) = (list, k, p.to_vec());
+        }
+        let saved = item.saved.clone().or_else(|| {
+            let t = proto::parse_text(&payload).filter(|_| kind == proto::TEXT)?;
+            Some(Saved {
+                content: Content::Text {
+                    text: t.text,
+                    size: t.size,
+                    fg: t.fg,
+                    bg: t.bg,
+                    scroll: t.scroll,
+                },
+                effects: fx.clone(),
+            })
+        });
+        if let Some(saved) = saved {
+            self.apply_saved(saved);
+        } else if let Some(image) = proto::decode_image(&payload).filter(|_| kind == proto::IMAGE) {
+            self.mode = Mode::Image;
+            self.effects = std::array::from_fn(|i| fx.get(i).copied());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let note = trf("The image of screen {}.", &[&(i + 1)]);
+            let _ = tx.send(Ok(crate::media::Loaded {
+                image,
+                message: proto::frame(proto::IMAGE, &payload),
+                note,
+            }));
+            (self.loading, self.picked_bytes, self.image_error) = (Some(rx), None, None);
+        } else {
+            return;
+        }
+        self.editing = Some(i);
+        self.page = super::Page::Screen;
     }
 
     /// The frame for the content of a mode. Layers draws the layers again (not the cached message).
@@ -327,12 +393,28 @@ impl Studio {
                 };
                 self.status_line(ui, problem);
                 ui.horizontal(|ui| {
-                    let add = ui.add_enabled(
-                        matches!(msg, Some(Ok(_))),
-                        egui::Button::new("Add to sequence").min_size(vec2(0.0, theme::CONTROL_HEIGHT)),
-                    );
-                    if add.clicked() {
-                        self.add_to_sequence(ui);
+                    let size = vec2(0.0, theme::CONTROL_HEIGHT);
+                    match self.editing.filter(|&i| i < self.seq.len()) {
+                        Some(i) => {
+                            if ui.add(egui::Button::new(tr("Cancel")).min_size(size)).clicked() {
+                                self.editing = None;
+                            }
+                            let label = trf("Update screen {}", &[&(i + 1)]);
+                            let update =
+                                ui.add_enabled(matches!(msg, Some(Ok(_))), egui::Button::new(label).min_size(size));
+                            if update.clicked() {
+                                self.update_step(ui, i);
+                            }
+                        }
+                        None => {
+                            let add = ui.add_enabled(
+                                matches!(msg, Some(Ok(_))),
+                                egui::Button::new(tr("Add to sequence")).min_size(size),
+                            );
+                            if add.clicked() {
+                                self.add_to_sequence(ui);
+                            }
+                        }
                     }
                     if self.send_button(ui, "Send", matches!(msg, Some(Ok(_))))
                         && let Some(Ok(data)) = msg
@@ -347,31 +429,62 @@ impl Studio {
             });
     }
 
+    /// The kind and payload of the screen of the mode, with its effects. None after a note.
+    fn step_content(&mut self, ui: &egui::Ui) -> Option<(u8, Vec<u8>)> {
+        let frame = match self.frame_for(self.mode).map(|r| r.and_then(|f| self.with_effect(f))) {
+            Some(Ok(frame)) => frame,
+            Some(Err(e)) => {
+                self.note(ui, false, e);
+                return None;
+            }
+            None => return None,
+        };
+        proto::unframe(&frame).map(|(kind, p)| (kind, p.to_vec()))
+    }
+
     /// The screen of the mode becomes the last screen of the sequence.
     fn add_to_sequence(&mut self, ui: &egui::Ui) {
         if self.seq.len() >= sequence::MAX_STEPS {
-            let text = format!("A sequence has {} screens at most.", sequence::MAX_STEPS);
+            let text = trf("A sequence has {} screens at most.", &[&sequence::MAX_STEPS]);
             return self.note(ui, false, text);
         }
-        let frame = match self.frame_for(self.mode).map(|r| r.and_then(|f| self.with_effect(f))) {
-            Some(Ok(frame)) => frame,
-            Some(Err(e)) => return self.note(ui, false, e),
-            None => return,
-        };
-        let Some((kind, payload)) = proto::unframe(&frame) else {
+        let Some((kind, payload)) = self.step_content(ui) else {
             return;
         };
-        self.seq.push(SeqItem::new(Step {
+        let mut item = SeqItem::new(Step {
             kind,
-            payload: payload.to_vec(),
+            payload,
             hold_ms: 5000,
             transition: Transition::Fade,
             transition_ms: 600,
-        }));
+        });
+        item.saved = self.saved_screen();
+        self.seq.push(item);
         self.seq_selected = Some(self.seq.len() - 1);
         self.seq_changed();
-        let text = format!("Added as screen {} of the sequence.", self.seq.len());
+        let text = trf("Added as screen {} of the sequence.", &[&self.seq.len()]);
         self.note(ui, true, text);
+    }
+
+    /// The screen of the mode replaces step `i`; its time and transition stay.
+    fn update_step(&mut self, ui: &egui::Ui, i: usize) {
+        let Some((kind, payload)) = self.step_content(ui) else {
+            return;
+        };
+        let saved = self.saved_screen();
+        let Some(item) = self.seq.get_mut(i) else { return };
+        let mut next = SeqItem::new(Step {
+            kind,
+            payload,
+            ..item.step.clone()
+        });
+        next.saved = saved;
+        *item = next;
+        self.editing = None;
+        self.seq_selected = Some(i);
+        self.seq_changed();
+        self.page = super::Page::Sequence;
+        self.note(ui, true, trf("Screen {} is updated.", &[&(i + 1)]));
     }
 
     /// The 800 x 480 screen at the width `w`. In Pixel mode it is the drawing area, in Layers mode the canvas.
@@ -389,7 +502,7 @@ impl Studio {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                text,
+                tr(text),
                 egui::FontId::proportional(theme::TYPE_BODY),
                 theme::muted(),
             );
@@ -506,12 +619,11 @@ impl Studio {
 
     fn text_editor(&mut self, ui: &mut egui::Ui) {
         ui.add_space(theme::SPACE_2);
-        ui.add(
-            egui::TextEdit::multiline(&mut self.text)
-                .desired_rows(2)
+        theme::text_area(ui, &mut self.text, |t, _| {
+            t.desired_rows(2)
                 .desired_width(f32::INFINITY)
-                .hint_text("What should the door say?"),
-        );
+                .hint_text(tr("What should the door say?"))
+        });
 
         theme::section(ui, "Quick texts");
         // The texts that you sent, with their style; then the presets that are not in the history.
@@ -526,15 +638,15 @@ impl Studio {
                 }
                 if ui
                     .button(label)
-                    .on_hover_text("Sent before: text, size and colours")
+                    .on_hover_text(tr("Sent before: text, size and colours"))
                     .clicked()
                 {
                     pick = Some(i);
                 }
             }
             for p in PRESETS.iter().filter(|p| !recent.iter().any(|t| t.text == **p)) {
-                if ui.button(*p).clicked() {
-                    preset = Some(*p);
+                if ui.button(tr(p)).clicked() {
+                    preset = Some(tr(p));
                 }
             }
         });
@@ -568,7 +680,7 @@ impl Studio {
             });
         });
         ui.add_space(theme::SPACE_2);
-        ui.checkbox(&mut self.scroll, "Scroll a long text in one line");
+        ui.checkbox(&mut self.scroll, tr("Scroll a long text in one line"));
     }
 
     /// A sent TEXT goes to the front of the history; an equal older entry goes away.
@@ -610,7 +722,7 @@ impl Studio {
             ui.spacing_mut().item_spacing = Vec2::splat(theme::SPACE_1);
             for (i, c) in PALETTE.iter().enumerate() {
                 let (rect, r) = ui.allocate_exact_size(Vec2::splat(theme::SWATCH), Sense::click());
-                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Colour {}", i + 1)));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, trf("Colour {}", &[&(i + 1)])));
                 let selected = usize::from(self.pen) == i;
                 ui.painter()
                     .rect_filled(rect.shrink(2.0), theme::radius_control(), color(*c));
@@ -652,8 +764,8 @@ impl Studio {
         });
         ui.add_space(theme::SPACE_2);
         if ui
-            .button("Use the pen colour as background")
-            .on_hover_text("The cells in the old background colour change too.")
+            .button(tr("Use the pen colour as background"))
+            .on_hover_text(tr("The cells in the old background colour change too."))
             .clicked()
         {
             self.push_undo();
@@ -681,23 +793,23 @@ impl Studio {
 
     fn image_editor(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         if self.platform != Platform::Desktop {
-            let b = egui::Button::new("Choose an image…").min_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT));
+            let b =
+                egui::Button::new(tr("Choose an image…")).min_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT));
             if ui.add(b).clicked() {
                 actions.push(Action::PickImage);
             }
         } else {
             theme::field(ui, "File", |ui| {
                 ui.horizontal(|ui| {
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut self.path)
-                            .hint_text("Path of an image")
-                            .desired_width((ui.available_width() - 72.0).max(80.0)),
-                    );
+                    let r = theme::text_line(ui, &mut self.path, |t, ui| {
+                        t.hint_text(tr("Path of an image"))
+                            .desired_width(theme::room_beside(ui, tr("Load")))
+                    });
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if (ui.button("Load").clicked() || enter) && !self.path.trim().is_empty() {
+                    if (ui.button(tr("Load")).clicked() || enter) && !self.path.trim().is_empty() {
                         match std::fs::read(self.path.trim()) {
                             Ok(b) => self.image_bytes(b),
-                            Err(e) => self.image_error = Some(format!("The file cannot be read: {e}")),
+                            Err(e) => self.image_error = Some(trf("The file cannot be read: {}", &[&e])),
                         }
                     }
                 });
@@ -745,7 +857,7 @@ impl Studio {
                 self.picking_emote = !self.picking_emote;
             }
             let drawing = theme::tool_button(ui, Icon::Plus, "Drawing")
-                .on_hover_text("The canvas of the Pixel mode, without its background.");
+                .on_hover_text(tr("The canvas of the Pixel mode, without its background."));
             if drawing.clicked() {
                 self.picking_emote = false;
                 let (w, h) = self.grid;
@@ -792,12 +904,9 @@ impl Studio {
         theme::section(ui, "Selected layer");
         match &mut self.layers[i].layer.kind {
             Kind::Text { text, size, color: c } => {
-                ui.add(
-                    egui::TextEdit::multiline(text)
-                        .desired_rows(2)
-                        .desired_width(f32::INFINITY)
-                        .hint_text("Text"),
-                );
+                theme::text_area(ui, text, |t, _| {
+                    t.desired_rows(2).desired_width(f32::INFINITY).hint_text(tr("Text"))
+                });
                 theme::field(ui, "Size", |ui| {
                     ui.spacing_mut().slider_width = (ui.available_width() - 96.0).max(80.0);
                     ui.add(egui::Slider::new(size, 8..=480).suffix(" px"));
@@ -956,7 +1065,7 @@ impl Studio {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "Add text, an emote or your drawing below",
+                tr("Add text, an emote or your drawing below"),
                 egui::FontId::proportional(theme::TYPE_BODY),
                 theme::muted(),
             );
@@ -979,7 +1088,7 @@ fn emote_gallery(ui: &mut egui::Ui, group: &mut &'static str) -> Option<usize> {
         ui.spacing_mut().item_spacing = Vec2::splat(theme::SPACE_1);
         for (i, e) in EMOTES.iter().enumerate().filter(|(_, e)| e.group == *group) {
             let (rect, r) = ui.allocate_exact_size(Vec2::splat(theme::EMOTE_TILE), Sense::click());
-            let r = r.on_hover_text(e.name);
+            let r = r.on_hover_text(tr(e.name));
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, e.name));
             ui.painter()
                 .rect_filled(rect, theme::radius_control(), color(PALETTE[0]));

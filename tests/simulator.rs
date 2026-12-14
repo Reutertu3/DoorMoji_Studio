@@ -145,4 +145,18 @@ fn simulator_shows_all_kinds() {
     );
     std::thread::sleep(Duration::from_millis(2500));
     send(&shared, "text stops the sequence", proto::text(&text));
+
+    // A new name, and a quick status with an emote and snow; then back to the built-in one.
+    send(&shared, "rename", proto::rename("Front door").unwrap());
+    let emote = proto::image(&emotes::EMOTES[2].image()).unwrap();
+    let snow = proto::effect(&[(1, 6)], &emote).unwrap();
+    let (kind, payload) = proto::unframe(&snow).unwrap();
+    send(&shared, "quick status", proto::preset(4, "Lunch 🍕", kind, payload).unwrap());
+    send(&shared, "quick status back to built-in", proto::preset_reset(4).unwrap());
+    // The display refuses a bad name.
+    let bad = proto::frame(proto::RENAME, b" door");
+    assert!(shared.begin_send(&bad));
+    shared.tcp_send(bad);
+    wait(&shared, |s| s.sending.is_none());
+    assert_eq!(shared.state().message.clone().map(|m| m.0), Some(false));
 }

@@ -232,18 +232,30 @@ pub struct Saved {
 
 #[derive(Clone, PartialEq, Debug)]
 pub enum Content {
-    Text { text: String, size: u16, fg: Rgb, bg: Rgb, scroll: bool },
+    Text {
+        text: String,
+        size: u16,
+        fg: Rgb,
+        bg: Rgb,
+        scroll: bool,
+    },
     /// Indices into [`PALETTE`]; `bg` is the index of the background.
-    Pixels { w: usize, h: usize, px: Vec<u8>, bg: u8 },
-    Layers { layers: Vec<Layer>, bg: Rgb },
+    Pixels {
+        w: usize,
+        h: usize,
+        px: Vec<u8>,
+        bg: u8,
+    },
+    Layers {
+        layers: Vec<Layer>,
+        bg: Rgb,
+    },
 }
 
 const SAVED_MAGIC: &[u8; 4] = b"DMS1";
 const SAVED_MAX_TEXT: usize = 4096;
 const SAVED_MAX_SIDE: usize = 256;
 const SAVED_MAX_LAYERS: usize = 64;
-
-
 
 fn put_text(b: &mut Vec<u8>, s: &str) {
     let s = &s[..s.floor_char_boundary(SAVED_MAX_TEXT)];
@@ -292,7 +304,13 @@ impl Saved {
             b.extend_from_slice(&[id, amount]);
         }
         match &self.content {
-            Content::Text { text, size, fg, bg, scroll } => {
+            Content::Text {
+                text,
+                size,
+                fg,
+                bg,
+                scroll,
+            } => {
                 b.push(0);
                 put_text(&mut b, text);
                 b.extend_from_slice(&size.to_le_bytes());
@@ -527,18 +545,47 @@ mod tests {
     #[test]
     fn saved_screens_round_trip_and_bad_data_is_refused() {
         let text = Saved {
-            content: Content::Text { text: "Come in ☕".into(), size: 96, fg: [1, 2, 3], bg: [4, 5, 6], scroll: true },
+            content: Content::Text {
+                text: "Come in ☕".into(),
+                size: 96,
+                fg: [1, 2, 3],
+                bg: [4, 5, 6],
+                scroll: true,
+            },
             effects: vec![(1, 6), (3, 10)],
         };
         let pixels = Saved {
-            content: Content::Pixels { w: 2, h: 3, px: vec![0, 1, 2, 3, 4, 15], bg: 3 },
+            content: Content::Pixels {
+                w: 2,
+                h: 3,
+                px: vec![0, 1, 2, 3, 4, 15],
+                bg: 3,
+            },
             effects: vec![],
         };
         let layers = Saved {
             content: Content::Layers {
                 layers: vec![
-                    Layer { kind: Kind::Text { text: "Hi".into(), size: 40, color: [9; 3] }, x: -5, y: 470 },
-                    Layer { kind: Kind::Pixels { w: 1, h: 1, px: vec![6], clear: 0, scale: 8 }, x: 3, y: 4 },
+                    Layer {
+                        kind: Kind::Text {
+                            text: "Hi".into(),
+                            size: 40,
+                            color: [9; 3],
+                        },
+                        x: -5,
+                        y: 470,
+                    },
+                    Layer {
+                        kind: Kind::Pixels {
+                            w: 1,
+                            h: 1,
+                            px: vec![6],
+                            clear: 0,
+                            scale: 8,
+                        },
+                        x: 3,
+                        y: 4,
+                    },
                 ],
                 bg: [7; 3],
             },

@@ -10,6 +10,7 @@ use super::screen::paint_effects;
 use super::theme::{self, Icon};
 use super::{Action, Page, SEQ_EXT, SeqItem, Studio, color_image, list_presets, preset_path};
 use crate::effects;
+use crate::i18n::{tr, trf};
 use crate::proto;
 use crate::sequence::{self, Decoded, Player, Sequence, Transition, View};
 
@@ -69,7 +70,7 @@ impl Studio {
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                "No screens yet",
+                tr("No screens yet"),
                 egui::FontId::proportional(theme::TYPE_BODY),
                 theme::muted(),
             );
@@ -113,7 +114,7 @@ impl Studio {
                 }
                 self.seq_status = self.seq_play.is_some().then(|| {
                     let part = if hold > 0.0 { (elapsed / hold) as f32 } else { 0.0 };
-                    (format!("Screen {} of {n}", step + 1), part)
+                    (trf("Screen {} of {}", &[&(step + 1), &n]), part)
                 });
             }
             Some(View::Transition {
@@ -131,7 +132,7 @@ impl Studio {
                 if !paused {
                     ctx.request_repaint();
                 }
-                self.seq_status = Some((format!("{} to screen {}", kind.name(), to + 1), 1.0));
+                self.seq_status = Some((trf("{} to screen {}", &[&tr(kind.name()), &(to + 1)]), 1.0));
             }
             None => {}
         }
@@ -231,7 +232,7 @@ impl Studio {
             let text = if empty {
                 String::new()
             } else {
-                format!("{} screens · stopped", self.seq.len())
+                trf("{} screens, stopped", &[&self.seq.len()])
             };
             (text, 0.0)
         });
@@ -320,7 +321,7 @@ impl Studio {
             let names: Vec<&str> = list
                 .iter()
                 .filter_map(|&(id, _)| effects::Kind::from_id(id))
-                .map(|k| k.name())
+                .map(|k| tr(k.name()))
                 .collect();
             text = format!("{text} · {}", names.join(" + "));
         }
@@ -335,13 +336,14 @@ impl Studio {
                 if s.len() < t.text.len() {
                     s.push('…');
                 }
-                format!("Text · {s}")
+                trf("Text: {}", &[&s])
             }
-            Some(Decoded::Image(im)) if im.frames.len() > 1 => {
-                format!("Animation · {} × {}, {} frames", im.width, im.height, im.frames.len())
-            }
-            Some(Decoded::Image(im)) => format!("Image · {} × {}", im.width, im.height),
-            None => "Damaged screen".into(),
+            Some(Decoded::Image(im)) if im.frames.len() > 1 => trf(
+                "Animation: {} × {}, {} frames",
+                &[&im.width, &im.height, &im.frames.len()],
+            ),
+            Some(Decoded::Image(im)) => trf("Image: {} × {}", &[&im.width, &im.height]),
+            None => tr("Damaged screen").into(),
         }
     }
 
@@ -352,7 +354,7 @@ impl Studio {
                 "Make a screen on the Screen page, then tap Add to sequence. Each screen shows for its time, then \
                  the next screen comes with its transition.",
             ));
-            if ui.button("Go to the Screen page").clicked() {
+            if ui.button(tr("Go to the Screen page")).clicked() {
                 self.page = Page::Screen;
             }
         }
@@ -361,6 +363,7 @@ impl Studio {
             Up(usize),
             Down(usize),
             Remove(usize),
+            Edit(usize),
         }
         let mut op = None;
         let n = self.seq.len();
@@ -379,7 +382,7 @@ impl Studio {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         let (r, resp) = ui.allocate_exact_size(theme::THUMB, Sense::click());
-                        let resp = resp.on_hover_text("Show this screen in the preview");
+                        let resp = resp.on_hover_text(tr("Show this screen in the preview"));
                         if let Some(tex) = &self.seq[i].thumb {
                             ui.painter().image(
                                 tex.id(),
@@ -410,6 +413,15 @@ impl Studio {
                                 if ui.add(hold).changed() {
                                     s.hold_ms = (secs * 1000.0) as u32;
                                 }
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    if ui
+                                        .button(tr("Edit"))
+                                        .on_hover_text(tr("Change this screen on the Screen page"))
+                                        .clicked()
+                                    {
+                                        op = Some(Op::Edit(i));
+                                    }
+                                });
                             });
                         });
                     });
@@ -417,15 +429,15 @@ impl Studio {
                     ui.horizontal(|ui| {
                         let s = &mut self.seq[i].step;
                         egui::ComboBox::from_id_salt(("transition", i))
-                            .selected_text(s.transition.name())
+                            .selected_text(tr(s.transition.name()))
                             .width(120.0)
                             .show_ui(ui, |ui| {
                                 for t in Transition::ALL {
-                                    ui.selectable_value(&mut s.transition, t, t.name());
+                                    ui.selectable_value(&mut s.transition, t, tr(t.name()));
                                 }
                             })
                             .response
-                            .on_hover_text("The transition to this screen");
+                            .on_hover_text(tr("The transition to this screen"));
                         if s.transition != Transition::Cut {
                             ui.add(
                                 egui::DragValue::new(&mut s.transition_ms)
@@ -433,7 +445,7 @@ impl Studio {
                                     .speed(10)
                                     .suffix(" ms"),
                             )
-                            .on_hover_text("The time of the transition");
+                            .on_hover_text(tr("The time of the transition"));
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = theme::SPACE_1;
@@ -456,8 +468,12 @@ impl Studio {
                 });
             ui.add_space(theme::SPACE_1);
         }
-        if let Some(op) = op {
+        if let Some(Op::Edit(i)) = op {
+            self.edit_step(i);
+        } else if let Some(op) = op {
+            self.editing = None;
             match op {
+                Op::Edit(_) => {}
                 Op::Up(i) => self.seq.swap(i, i - 1),
                 Op::Down(i) => self.seq.swap(i, i + 1),
                 Op::Remove(i) => {
@@ -473,7 +489,7 @@ impl Studio {
             theme::tabs(ui, &mut self.seq_random, &[(false, "In order"), (true, "Random")]);
         });
         ui.add_space(theme::SPACE_2);
-        ui.checkbox(&mut self.seq_real, "Real times in the preview");
+        ui.checkbox(&mut self.seq_real, tr("Real times in the preview"));
         ui.label(theme::caption(
             "Off: the preview shows each screen 2 s at most, so that you see the transitions.",
         ));
@@ -481,13 +497,12 @@ impl Studio {
         theme::section(ui, "Presets");
         theme::field(ui, "Save this sequence as", |ui| {
             ui.horizontal(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.seq_name)
-                        .hint_text("Lunch break")
-                        .desired_width((ui.available_width() - 72.0).max(80.0)),
-                );
+                theme::text_line(ui, &mut self.seq_name, |t, ui| {
+                    t.hint_text(tr("Lunch break"))
+                        .desired_width(theme::room_beside(ui, tr("Save")))
+                });
                 let can = !self.seq_name.trim().is_empty() && !self.seq.is_empty();
-                if ui.add_enabled(can, egui::Button::new("Save")).clicked() {
+                if ui.add_enabled(can, egui::Button::new(tr("Save"))).clicked() {
                     self.save_preset(ui);
                 }
             });
@@ -526,8 +541,8 @@ impl Studio {
         let dir = self.presets_dir();
         let r = crate::store::write(&preset_path(&dir, &seq.name, SEQ_EXT), &seq.encode());
         match r {
-            Ok(()) => self.note(ui, true, format!("Saved the preset {}.", seq.name)),
-            Err(e) => self.note(ui, false, format!("The preset is not saved: {e}")),
+            Ok(()) => self.note(ui, true, trf("Saved the preset {}.", &[&seq.name])),
+            Err(e) => self.note(ui, false, trf("The preset is not saved: {}", &[&e])),
         }
         self.presets = list_presets(&dir, SEQ_EXT);
     }
@@ -535,13 +550,13 @@ impl Studio {
     fn load_preset(&mut self, ui: &egui::Ui, name: &str) {
         let data = crate::store::read(&preset_path(&self.presets_dir(), name, SEQ_EXT)).ok();
         let Some(seq) = data.as_deref().and_then(Sequence::decode) else {
-            return self.note(ui, false, format!("The preset {name} cannot be read."));
+            return self.note(ui, false, trf("The preset {} cannot be read.", &[&name]));
         };
         self.seq = seq.steps.into_iter().map(SeqItem::new).collect();
         self.seq_random = seq.random;
         self.seq_name = seq.name;
-        self.seq_selected = None;
+        (self.seq_selected, self.editing) = (None, None);
         self.seq_changed();
-        self.note(ui, true, format!("Loaded the preset {name}."));
+        self.note(ui, true, trf("Loaded the preset {}.", &[&name]));
     }
 }

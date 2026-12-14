@@ -1,6 +1,7 @@
 //! Design tokens and shared widgets of the Oxide family, from OxideFPV (`src/ui/theme.rs`). DESIGN.md gives the
 //! values and the changes for DoorMoji Studio.
 
+use crate::i18n::tr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -346,18 +347,19 @@ pub fn panel() -> Frame {
 }
 
 pub fn title(ui: &mut egui::Ui, text: &str) {
-    ui.label(RichText::new(text).heading());
+    ui.label(RichText::new(tr(text)).heading());
 }
 
 /// The heading of a section in a panel, 16 below the section above it.
 pub fn section(ui: &mut egui::Ui, text: &str) {
     ui.add_space(SPACE_4);
-    ui.label(RichText::new(text).strong());
+    ui.label(RichText::new(tr(text)).strong());
     ui.add_space(SPACE_1);
 }
 
 pub fn caption(text: impl Into<String>) -> RichText {
-    RichText::new(text).size(TYPE_CAPTION).color(muted())
+    let text: String = text.into();
+    RichText::new(tr(&text)).size(TYPE_CAPTION).color(muted())
 }
 
 pub fn data(text: impl Into<String>) -> RichText {
@@ -365,7 +367,7 @@ pub fn data(text: impl Into<String>) -> RichText {
 }
 
 pub fn primary(text: &str) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).color(on_command())).fill(command_fill())
+    egui::Button::new(RichText::new(tr(text)).color(on_command())).fill(command_fill())
 }
 
 /// The symbols of [`icon_button`] and of the navigation, drawn as lines in a 16 × 16 area.
@@ -474,6 +476,7 @@ pub fn paint_icon(painter: &egui::Painter, center: egui::Pos2, icon: Icon, color
 
 /// A square button with a symbol. `name` is the accessible name and the tooltip.
 pub fn icon_button(ui: &mut egui::Ui, icon: Icon, name: &str, tint: Option<Color32>) -> egui::Response {
+    let name = tr(name);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(ICON_BUTTON), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name));
     let v = ui.style().interact(&response);
@@ -495,6 +498,7 @@ pub fn icon_button(ui: &mut egui::Ui, icon: Icon, name: &str, tint: Option<Color
 
 /// A button with a symbol before its label.
 pub fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
+    let label = tr(label);
     let galley = egui::WidgetText::from(label).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),
@@ -534,6 +538,7 @@ pub fn tool_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response
 /// One page of the bottom navigation. The selected page has its icon and label in `command` and a rust line at
 /// the top edge.
 pub fn nav_item(ui: &mut egui::Ui, width: f32, icon: Icon, label: &str, selected: bool) -> egui::Response {
+    let label = tr(label);
     let (rect, response) = ui.allocate_exact_size(Vec2::new(width, NAV_HEIGHT), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, label));
     let painter = ui.painter();
@@ -566,9 +571,16 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T
     let (rect, frame) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CONTROL_HEIGHT), egui::Sense::hover());
     let radius = radius_control();
     let p = palette();
-    ui.painter().rect(rect, radius, p.field, egui::Stroke::new(1.0, p.hairline), egui::StrokeKind::Inside);
+    ui.painter().rect(
+        rect,
+        radius,
+        p.field,
+        egui::Stroke::new(1.0, p.hairline),
+        egui::StrokeKind::Inside,
+    );
     let w = rect.width() / options.len() as f32;
     for (i, &(v, label)) in options.iter().enumerate() {
+        let label = tr(label);
         let part = egui::Rect::from_min_size(rect.min + Vec2::new(w * i as f32, 0.0), Vec2::new(w, rect.height()));
         let response = ui.interact(part, frame.id.with(i), egui::Sense::click());
         let selected = *value == v;
@@ -581,9 +593,14 @@ pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T
             Color32::TRANSPARENT
         };
         ui.painter().rect_filled(part.shrink(3.0), radius, fill);
-        let font = if selected { bold(TYPE_BODY) } else { FontId::proportional(TYPE_BODY) };
+        let font = if selected {
+            bold(TYPE_BODY)
+        } else {
+            FontId::proportional(TYPE_BODY)
+        };
         let color = if selected { p.text } else { p.muted };
-        ui.painter().text(part.center(), egui::Align2::CENTER_CENTER, label, font, color);
+        ui.painter()
+            .text(part.center(), egui::Align2::CENTER_CENTER, label, font, color);
         if response.clicked() && !selected {
             *value = v;
             changed = true;
@@ -600,11 +617,13 @@ pub fn fold<R>(
     summary: &str,
     add: impl FnOnce(&mut egui::Ui) -> R,
 ) -> Option<R> {
+    let (title, summary) = (tr(title), tr(summary));
     ui.add_space(SPACE_2);
     let id = ui.make_persistent_id(id);
     let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
     let open = state.is_open();
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CONTROL_HEIGHT), egui::Sense::click());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), CONTROL_HEIGHT), egui::Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     if response.hovered() {
         ui.painter().rect_filled(rect, radius_control(), palette().raised);
@@ -612,14 +631,28 @@ pub fn fold<R>(
     let painter = ui.painter();
     painter.line_segment([rect.left_top(), rect.right_top()], egui::Stroke::new(1.0, hairline()));
     let y = rect.center().y;
-    painter.text(egui::pos2(rect.left(), y), egui::Align2::LEFT_CENTER, title, bold(TYPE_BODY), text());
+    painter.text(
+        egui::pos2(rect.left(), y),
+        egui::Align2::LEFT_CENTER,
+        title,
+        bold(TYPE_BODY),
+        text(),
+    );
     let mark = if open { "−" } else { "+" };
-    painter.text(egui::pos2(rect.right() - SPACE_2, y), egui::Align2::RIGHT_CENTER, mark, bold(TYPE_TITLE), muted());
+    painter.text(
+        egui::pos2(rect.right() - SPACE_2, y),
+        egui::Align2::RIGHT_CENTER,
+        mark,
+        bold(TYPE_TITLE),
+        muted(),
+    );
     if !open && !summary.is_empty() {
         let galley = painter.layout_no_wrap(summary.into(), FontId::proportional(TYPE_CAPTION), muted());
         let x = (rect.right() - SPACE_6 - galley.size().x).max(rect.left() + rect.width() / 2.0);
         let clip = egui::Rect::from_x_y_ranges(x..=rect.right() - SPACE_6, rect.y_range());
-        painter.with_clip_rect(clip).galley(egui::pos2(x, y - galley.size().y / 2.0), galley, muted());
+        painter
+            .with_clip_rect(clip)
+            .galley(egui::pos2(x, y - galley.size().y / 2.0), galley, muted());
     }
     if response.clicked() {
         state.toggle(ui);
@@ -631,12 +664,13 @@ pub fn fold<R>(
 /// A control with its label above it, as a caption.
 pub fn field<R>(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
     ui.add_space(SPACE_1);
-    ui.label(RichText::new(label).size(TYPE_CAPTION).color(muted()));
+    ui.label(RichText::new(tr(label)).size(TYPE_CAPTION).color(muted()));
     add(ui)
 }
 
 /// A state annunciator: coloured text in a frame of the same colour, sized to its text.
 pub fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
+    let text = tr(text);
     let galley = egui::WidgetText::from(RichText::new(text).color(color)).into_galley(
         ui,
         Some(egui::TextWrapMode::Extend),
@@ -733,6 +767,7 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options:
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = SPACE_1;
         for &(v, label) in options {
+            let label = tr(label);
             let selected = *value == v;
             let text = if selected {
                 RichText::new(label).color(on_command())
@@ -750,4 +785,124 @@ pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options:
         }
     });
     changed
+}
+
+/// A framed part of a page with its heading: the controls in it belong together.
+pub fn group<R>(ui: &mut egui::Ui, heading: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.add_space(SPACE_4);
+    Frame::new()
+        .stroke(Stroke::new(1.0, hairline()))
+        .corner_radius(radius_control())
+        .inner_margin(Margin::same(SPACE_3 as i8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(RichText::new(tr(heading)).strong());
+            add(ui)
+        })
+        .inner
+}
+
+/// The focused text field for the soft keyboard of Android: its text and selection (char indices, start ≤ end).
+#[derive(Clone, PartialEq, Debug)]
+pub struct Ime {
+    pub id: egui::Id,
+    pub text: String,
+    pub sel: (usize, usize),
+}
+
+fn ime_in() -> egui::Id {
+    egui::Id::unique("doormoji-ime-in")
+}
+
+fn ime_out() -> egui::Id {
+    egui::Id::unique("doormoji-ime-out")
+}
+
+/// The platform: the soft keyboard changed the text of the focused field. The field takes it in the next frame.
+pub fn ime_edit(ctx: &egui::Context, text: String, sel: (usize, usize)) {
+    ctx.data_mut(|d| d.insert_temp(ime_in(), (text, sel)));
+}
+
+/// The platform, after a frame: the focused field, None without one.
+pub fn ime_state(ctx: &egui::Context) -> Option<Ime> {
+    ctx.data_mut(|d| {
+        d.remove::<(String, (usize, usize))>(ime_in());
+        let ime = d.get_temp(ime_out());
+        d.remove::<Ime>(ime_out());
+        ime
+    })
+}
+
+/// A one-line text field. `style` sets hint, width and limits.
+pub fn text_line(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    style: impl for<'t> FnOnce(egui::TextEdit<'t>, &egui::Ui) -> egui::TextEdit<'t>,
+) -> egui::Response {
+    let out = style(egui::TextEdit::singleline(text), ui).show(ui);
+    text_field(ui, text, out, false)
+}
+
+/// A text field with more lines.
+pub fn text_area(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    style: impl for<'t> FnOnce(egui::TextEdit<'t>, &egui::Ui) -> egui::TextEdit<'t>,
+) -> egui::Response {
+    let out = style(egui::TextEdit::multiline(text), ui).show(ui);
+    text_field(ui, text, out, true)
+}
+
+fn text_field(
+    ui: &mut egui::Ui,
+    text: &mut String,
+    out: egui::text_edit::TextEditOutput,
+    multiline: bool,
+) -> egui::Response {
+    use egui::text::CCursor;
+    use egui::text_selection::CCursorRange;
+    let mut response = out.response.response;
+    if !response.has_focus() {
+        return response;
+    }
+    let mut state = out.state;
+    let edit = ui.ctx().data_mut(|d| {
+        let e = d.get_temp::<(String, (usize, usize))>(ime_in());
+        d.remove::<(String, (usize, usize))>(ime_in());
+        e
+    });
+    if let Some((new, (a, b))) = edit {
+        *text = if multiline { new } else { new.replace(['\n', '\r'], "") };
+        let n = text.chars().count();
+        state
+            .cursor
+            .set_char_range(Some(CCursorRange::two(CCursor::new(a.min(n)), CCursor::new(b.min(n)))));
+        state.clone().store(ui.ctx(), response.id);
+        response.mark_changed();
+        ui.ctx().request_repaint();
+    }
+    let n = text.chars().count();
+    let sel = state.cursor.char_range().map_or((n, n), |r| {
+        let (a, b) = (r.primary.index.0.min(n), r.secondary.index.0.min(n));
+        (a.min(b), a.max(b))
+    });
+    let ime = Ime {
+        id: response.id,
+        text: text.clone(),
+        sel,
+    };
+    ui.ctx().data_mut(|d| d.insert_temp(ime_out(), ime));
+    response
+}
+
+/// The width that a text field can take in a row with a button `label` at its right.
+pub fn room_beside(ui: &egui::Ui, label: &str) -> f32 {
+    let galley = egui::WidgetText::from(label).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        TextStyle::Button,
+    );
+    let button = galley.size().x + 2.0 * ui.spacing().button_padding.x;
+    (ui.available_width() - button - ui.spacing().item_spacing.x - 2.0).max(80.0)
 }

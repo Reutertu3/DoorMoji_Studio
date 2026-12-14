@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use web_time::Instant;
 
+use crate::i18n::{tr, trf};
 use crate::proto::{ResultReader, Status};
 
 /// The display answers each message. Without an answer in this time, the send failed.
@@ -89,7 +90,7 @@ impl Shared {
     pub fn set_conn(&self, conn: Conn, peer: &str) {
         self.update(|s| {
             if conn != Conn::Ready && s.sending.is_some() {
-                s.stop(false, "The connection is lost.".into());
+                s.stop(false, tr("The connection is lost.").into());
             }
             s.conn = conn;
             s.peer = peer.into();
@@ -168,7 +169,7 @@ impl Shared {
             .sending
             .is_some_and(|(_, _, t)| t.elapsed() > ANSWER_TIMEOUT);
         if late {
-            self.update(|s| s.stop(false, "No answer from the DoorMoji.".into()));
+            self.update(|s| s.stop(false, tr("No answer from the DoorMoji.").into()));
         }
     }
 
@@ -186,7 +187,7 @@ impl Shared {
                 .and_then(|a| TcpStream::connect_timeout(&a, Duration::from_secs(3)).ok());
             let Some(stream) = stream else {
                 me.set_conn(Conn::Offline, "");
-                me.update(|s| s.message = Some((false, format!("No simulator at {addr}."))));
+                me.update(|s| s.message = Some((false, trf("No simulator at {}.", &[&addr]))));
                 return;
             };
             let _ = stream.set_nodelay(true);
@@ -222,7 +223,7 @@ impl Shared {
         std::thread::spawn(move || {
             for (i, chunk) in data.chunks(4096).enumerate() {
                 if stream.write_all(chunk).is_err() {
-                    me.update(|s| s.stop(false, "The connection is lost.".into()));
+                    me.update(|s| s.stop(false, tr("The connection is lost.").into()));
                     return;
                 }
                 me.progress((i * 4096 + chunk.len()).min(data.len()), data.len());
