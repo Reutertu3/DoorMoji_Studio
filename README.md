@@ -62,7 +62,7 @@ Make text, pixel art, images and animations on your phone. Send them to the disp
 
 ## Get started
 
-1. Download `DoorMojiStudio.apk` from the [releases](https://github.com/Reutertu3/DoorMoji_Studio/releases).
+1. Download `DoorMojiStudio-vX.Y.Z.apk` from the [releases](https://github.com/Reutertu3/DoorMoji_Studio/releases).
 2. Install it on your Android phone.
 3. Switch on the DoorMoji.
 4. In the first 2 minutes, push **Connect** in the app.
