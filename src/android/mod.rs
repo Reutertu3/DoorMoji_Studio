@@ -16,7 +16,7 @@ use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jfloat, jint};
 
 use crate::link::{Conn, Shared};
-use crate::ui::{Action, Studio};
+use crate::ui::{Action, Platform, Studio};
 use ffi::Window;
 use render::Msg;
 
@@ -51,6 +51,7 @@ fn do_action(a: Action) {
         Action::BleConnect => call_java("bleConnect", "()V", &[]),
         Action::BleDisconnect => call_java("bleDisconnect", "()V", &[]),
         Action::PickImage => call_java("pickImage", "()V", &[]),
+        Action::WebConnect | Action::WebSend(_) => {}
         Action::BleSend(data) => {
             let Some(g) = global() else { return };
             let Ok(mut env) = g.vm.attach_current_thread_permanently() else {
@@ -113,7 +114,7 @@ pub extern "system" fn Java_io_github_reutertu3_doormoji_Native_init(
     let studio = Studio::new(
         shared.clone(),
         std::path::Path::new(&files_dir).join("settings"),
-        true,
+        Platform::Android,
         "10.0.2.2:7777",
     );
     let _ = std::thread::Builder::new()

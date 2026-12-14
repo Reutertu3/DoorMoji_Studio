@@ -1,11 +1,13 @@
 //! The connection to the display. Bluetooth LE goes through the Android code (Java: `Ble.java`); TCP to the DoorMoji
-//! simulator runs here, on all systems. Both report into [`Shared`].
+//! simulator runs here, on all systems; HTTP (the browser version) in `web.rs`. All report into [`Shared`].
 
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use crate::proto::{ResultReader, Status};
 
@@ -47,7 +49,7 @@ impl State {
         self.message = None;
     }
 
-    fn stop(&mut self, ok: bool, text: String) {
+    pub(crate) fn stop(&mut self, ok: bool, text: String) {
         self.sending = None;
         self.queue.clear();
         self.frames = None;

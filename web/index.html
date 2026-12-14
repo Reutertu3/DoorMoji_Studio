@@ -1,0 +1,23 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>DoorMoji Studio</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #10100c; color: #f7eddc; font-family: sans-serif; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+  p { position: absolute; top: 40%; width: 100%; text-align: center; }
+</style>
+</head>
+<body>
+<p id="loading">Loading DoorMoji Studio…</p>
+<canvas id="studio"></canvas>
+<script type="module">
+  import init from "./doormoji_studio.js";
+  init("./doormoji_studio_bg.wasm")
+    .then(() => document.getElementById("loading").remove())
+    .catch((e) => { document.getElementById("loading").textContent = "DoorMoji Studio did not start: " + e; });
+</script>
+</body>
+</html>

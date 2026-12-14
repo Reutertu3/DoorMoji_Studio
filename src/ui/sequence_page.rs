@@ -520,7 +520,7 @@ impl Studio {
             self.load_preset(ui, &name);
         }
         if let Some(name) = delete {
-            let _ = std::fs::remove_file(preset_path(&self.presets_dir(), &name));
+            crate::store::remove(&preset_path(&self.presets_dir(), &name));
             self.presets = list_presets(&self.presets_dir());
         }
     }
@@ -560,7 +560,7 @@ impl Studio {
     fn save_preset(&mut self, ui: &egui::Ui) {
         let seq = self.current_sequence();
         let dir = self.presets_dir();
-        let r = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(preset_path(&dir, &seq.name), seq.encode()));
+        let r = crate::store::write(&preset_path(&dir, &seq.name), &seq.encode());
         match r {
             Ok(()) => self.note(ui, true, format!("Saved the preset {}.", seq.name)),
             Err(e) => self.note(ui, false, format!("The preset is not saved: {e}")),
@@ -569,7 +569,7 @@ impl Studio {
     }
 
     fn load_preset(&mut self, ui: &egui::Ui, name: &str) {
-        let data = std::fs::read(preset_path(&self.presets_dir(), name)).ok();
+        let data = crate::store::read(&preset_path(&self.presets_dir(), name)).ok();
         let Some(seq) = data.as_deref().and_then(Sequence::decode) else {
             return self.note(ui, false, format!("The preset {name} cannot be read."));
         };

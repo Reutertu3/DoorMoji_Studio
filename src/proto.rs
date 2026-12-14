@@ -65,8 +65,8 @@ pub fn text(t: &Text) -> Vec<u8> {
     frame(TEXT, &p)
 }
 
-/// Effects of one EFFECT payload: 1 to 4.
-pub const MAX_EFFECTS: usize = 4;
+/// Effects of one EFFECT payload: 1 or 2. The display cannot draw more at a good frame rate.
+pub const MAX_EFFECTS: usize = 2;
 pub const EFFECT_AMOUNT: std::ops::RangeInclusive<u8> = 1..=10;
 
 /// The EFFECT frame: `effects` (id, amount) above the content of a TEXT or IMAGE frame. None when the frame is not a
@@ -394,7 +394,7 @@ mod tests {
         let (list, k, payload) = parse_effect(p).unwrap();
         assert_eq!((list, k), (vec![(1, 4), (4, 6)], TEXT));
         assert_eq!(payload, unframe(&inner).unwrap().1);
-        for bad in [&[][..], &[(0, 5)], &[(5, 5)], &[(1, 0)], &[(1, 11)], &[(1, 5); 5]] {
+        for bad in [&[][..], &[(0, 5)], &[(5, 5)], &[(1, 0)], &[(1, 11)], &[(1, 5); 3]] {
             assert!(effect(bad, &inner).is_none(), "{bad:?}");
         }
         assert!(effect(&[(1, 5)], &pin("1234").unwrap()).is_none());

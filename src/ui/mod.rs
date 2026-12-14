@@ -5,7 +5,7 @@ mod screen;
 mod sequence_page;
 pub mod theme;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::Duration;
@@ -17,6 +17,7 @@ use crate::media::{self, Fit, Loaded};
 use crate::proto::{self, Rgb};
 use crate::scene::{Kind, Layer};
 use crate::sequence::{Decoded, Player, Step};
+use crate::store;
 use theme::{Icon, Look};
 
 /// What the platform does for the interface.
@@ -26,12 +27,27 @@ pub enum Action {
     BleSend(Vec<u8>),
     /// Open the file picker; the bytes come back to [`Studio::image_bytes`].
     PickImage,
+    /// The browser version: connect to the display that served the page, and send a frame to it.
+    WebConnect,
+    WebSend(Vec<u8>),
+}
+
+/// The system that runs the interface.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Platform {
+    /// Bluetooth and the file picker.
+    Android,
+    /// The test bench: the simulator, files by path or drop.
+    Desktop,
+    /// In the browser, from the web server of the display: HTTP and the file picker.
+    Web,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Transport {
     Bluetooth,
     Simulator,
+    Web,
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -44,9 +60,13 @@ pub struct Settings {
 
 impl Settings {
     /// A small `key=value` file. Unknown or bad lines keep the default.
-    fn load(path: &PathBuf, default: Settings) -> Settings {
+    fn load(path: &Path, default: Settings) -> Settings {
         let mut s = default;
-        for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+        let text = store::read(path)
+            .ok()
+            .and_then(|b| String::from_utf8(b).ok())
+            .unwrap_or_default();
+        for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             match (k, v) {
                 ("look", "dark") => s.look = Look::Dark,
@@ -62,25 +82,22 @@ impl Settings {
         s
     }
 
-    fn save(&self, path: &PathBuf) {
+    fn save(&self, path: &Path) {
         let look = match self.look {
             Look::Dark => "dark",
             Look::Bright => "bright",
             Look::Glass => "glass",
         };
-        let transport = if self.transport == Transport::Bluetooth {
-            "bluetooth"
-        } else {
-            "simulator"
+        let transport = match self.transport {
+            Transport::Bluetooth => "bluetooth",
+            Transport::Simulator => "simulator",
+            Transport::Web => "web",
         };
         let text = format!(
             "look={look}\ntransport={transport}\nsimulator={}\nbrightness={}\n",
             self.simulator, self.brightness
         );
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = std::fs::write(path, text) {
+        if let Err(e) = store::write(path, text.as_bytes()) {
             log::warn!("settings not saved: {e}");
         }
     }
@@ -159,7 +176,7 @@ pub struct Studio {
     shared: Arc<Shared>,
     settings: Settings,
     settings_path: PathBuf,
-    bluetooth: bool,
+    platform: Platform,
     installed: Option<Look>,
     page: Page,
     mode: Mode,
@@ -218,9 +235,8 @@ pub struct Studio {
     seq_full: bool,
     presets: Vec<String>,
 
-    /// The preset of the effect layer (an index in [`crate::effects::PRESETS`]) and its amount, 1 to 10.
-    effect: Option<usize>,
-    effect_amount: u8,
+    /// The two effects above the screen: id and amount (1 to 10). The second is used only with the first.
+    effects: [Option<(u8, u8)>; proto::MAX_EFFECTS],
     /// The effects of the screen preview and of the sequence preview (with its step).
     fx: Option<crate::effects::Clock>,
     seq_fx: Option<(usize, crate::effects::Clock)>,
@@ -237,28 +253,28 @@ fn color(c: Rgb) -> Color32 {
 }
 
 impl Studio {
-    /// `bluetooth`: the platform has Bluetooth (Android). `default_simulator`: the address of the simulator from
-    /// this system (the Android emulator reaches the computer at 10.0.2.2).
-    pub fn new(shared: Arc<Shared>, settings_path: PathBuf, bluetooth: bool, default_simulator: &str) -> Self {
+    /// `default_simulator`: the address of the simulator from this system (the Android emulator reaches the computer
+    /// at 10.0.2.2).
+    pub fn new(shared: Arc<Shared>, settings_path: PathBuf, platform: Platform, default_simulator: &str) -> Self {
         let default = Settings {
             look: Look::Dark,
-            transport: if bluetooth {
-                Transport::Bluetooth
-            } else {
-                Transport::Simulator
+            transport: match platform {
+                Platform::Android => Transport::Bluetooth,
+                Platform::Desktop => Transport::Simulator,
+                Platform::Web => Transport::Web,
             },
             simulator: default_simulator.into(),
             brightness: 200,
         };
-        let mut settings = Settings::load(&settings_path, default);
-        if !bluetooth {
-            settings.transport = Transport::Simulator;
+        let mut settings = Settings::load(&settings_path, default.clone());
+        if platform != Platform::Android || settings.transport == Transport::Web {
+            settings.transport = default.transport;
         }
         let mut studio = Studio {
             shared,
             settings,
             settings_path,
-            bluetooth,
+            platform,
             installed: None,
             page: Page::Screen,
             mode: Mode::Text,
@@ -303,8 +319,7 @@ impl Studio {
             seq_real: false,
             seq_full: false,
             presets: Vec::new(),
-            effect: None,
-            effect_amount: 6,
+            effects: [None; proto::MAX_EFFECTS],
             fx: None,
             seq_fx: None,
             new_pin: String::new(),
@@ -343,7 +358,7 @@ impl Studio {
         match view {
             "effect" => {
                 self.text = "Merry Christmas".into();
-                self.effect = Some(1);
+                self.set_effect_preset(1);
             }
             "pixel" => self.mode = Mode::Pixel,
             "image" => self.mode = Mode::Image,
@@ -410,11 +425,17 @@ impl Studio {
         let (fit, bg) = (self.fit, rgb(self.image_bg));
         let (tx, rx) = channel();
         let shared = self.shared.clone();
-        std::thread::spawn(move || {
+        let load = move || {
             let _ = tx.send(media::load(&bytes, fit, bg));
             // Wakes the interface.
             shared.update(|_| {});
-        });
+        };
+        // The browser has no threads: there the interface waits for the image.
+        if self.platform == Platform::Web {
+            load();
+        } else {
+            std::thread::spawn(load);
+        }
         self.loading = Some(rx);
         self.image_error = None;
     }
@@ -430,6 +451,7 @@ impl Studio {
         match self.settings.transport {
             Transport::Simulator => self.shared.tcp_send(data),
             Transport::Bluetooth => actions.push(Action::BleSend(data)),
+            Transport::Web => actions.push(Action::WebSend(data)),
         }
     }
 
@@ -437,13 +459,16 @@ impl Studio {
         match self.settings.transport {
             Transport::Simulator => self.shared.tcp_connect(self.settings.simulator.trim().to_string()),
             Transport::Bluetooth => actions.push(Action::BleConnect),
+            Transport::Web => actions.push(Action::WebConnect),
         }
     }
 
     fn disconnect(&mut self, actions: &mut Vec<Action>) {
         self.shared.tcp_disconnect();
-        if self.bluetooth {
-            actions.push(Action::BleDisconnect);
+        match self.platform {
+            Platform::Android => actions.push(Action::BleDisconnect),
+            Platform::Web => self.shared.set_conn(Conn::Offline, ""),
+            Platform::Desktop => {}
         }
     }
 
@@ -522,8 +547,9 @@ impl Studio {
                 Err(e) => self.image_error = Some(e),
             }
         }
-        let dropped: Vec<_> = ctx.input(|i| i.raw.dropped_files.clone());
-        if let Some(f) = dropped.into_iter().next() {
+        // The browser reads a dropped file only asynchronously: web.rs gives it to `image_bytes`.
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(f) = ctx.input(|i| i.raw.dropped_files.first().cloned()) {
             let bytes = f.bytes().ok().or_else(|| std::fs::read(f.path()).ok());
             if let Some(b) = bytes {
                 self.image_bytes(b);
@@ -704,7 +730,7 @@ impl Studio {
                             }
 
                             theme::section(ui, "Connection");
-                            if self.bluetooth {
+                            if self.platform == Platform::Android {
                                 theme::field(ui, "Link", |ui| {
                                     theme::tabs(
                                         ui,
@@ -774,14 +800,9 @@ fn preset_path(dir: &std::path::Path, name: &str) -> PathBuf {
 }
 
 fn list_presets(dir: &std::path::Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(dir)
+    let mut names: Vec<String> = store::list(dir)
         .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            let p = e.path();
-            (p.extension()? == "dmseq").then(|| p.file_stem()?.to_str().map(String::from))?
-        })
+        .filter_map(|n| n.strip_suffix(".dmseq").map(String::from))
         .collect();
     names.sort();
     names
@@ -789,7 +810,7 @@ fn list_presets(dir: &std::path::Path) -> Vec<String> {
 
 /// The history file: for each entry the length (u32 LE), then the TEXT payload.
 fn load_history(path: &std::path::Path) -> Vec<Vec<u8>> {
-    let data = std::fs::read(path).unwrap_or_default();
+    let data = store::read(path).unwrap_or_default();
     let mut rest = data.as_slice();
     let mut out = Vec::new();
     while let Some((len, tail)) = rest.split_first_chunk::<4>() {
@@ -809,8 +830,7 @@ fn save_history(path: &std::path::Path, history: &[Vec<u8>]) {
         data.extend_from_slice(&(p.len() as u32).to_le_bytes());
         data.extend_from_slice(p);
     }
-    let dir = path.parent().unwrap_or(path);
-    if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(path, data)) {
+    if let Err(e) = store::write(path, &data) {
         log::warn!("history not saved: {e}");
     }
 }
@@ -823,7 +843,7 @@ mod tests {
     #[test]
     fn a_tap_selects_a_layer() {
         let path = std::env::temp_dir().join(format!("doormoji-tap-{}", std::process::id()));
-        let mut studio = Studio::new(Arc::new(Shared::default()), path, false, "");
+        let mut studio = Studio::new(Arc::new(Shared::default()), path, Platform::Desktop, "");
         studio.bench_view("layers");
         studio.selected = None;
         let ctx = egui::Context::default();
@@ -866,6 +886,23 @@ mod tests {
         let mut px = vec![0, 1, 0, 0, 1, 0, 0, 1, 0];
         flood(&mut px, (3, 3), 0, 0, 2);
         assert_eq!(px, vec![2, 1, 0, 2, 1, 0, 2, 1, 0]);
+    }
+
+    #[test]
+    fn effect_slots_make_the_effect_frame() {
+        let path = std::env::temp_dir().join(format!("doormoji-fx-{}", std::process::id()));
+        let mut studio = Studio::new(Arc::new(Shared::default()), path, Platform::Desktop, "");
+        assert!(studio.effect_list().is_empty());
+        studio.set_effect_preset(1);
+        assert_eq!(studio.effect_list(), vec![(1, 4), (4, 6)]);
+        let frame = studio.message().unwrap().unwrap();
+        let (kind, p) = proto::unframe(&frame).unwrap();
+        assert_eq!(
+            (kind, proto::parse_effect(p).unwrap().0),
+            (proto::EFFECT, vec![(1, 4), (4, 6)])
+        );
+        studio.set_effect_preset(0);
+        assert_eq!(studio.effect_list(), vec![(1, 6)]);
     }
 
     #[test]

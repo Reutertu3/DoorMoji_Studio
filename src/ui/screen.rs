@@ -5,7 +5,7 @@ use std::time::Duration;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, TextureOptions, Vec2, pos2, vec2};
 
 use super::theme::{self, Icon};
-use super::{Action, Drag, HISTORY_MAX, Mode, Placed, SeqItem, Studio, Tool, color, rgb, save_history};
+use super::{Action, Drag, HISTORY_MAX, Mode, Placed, Platform, SeqItem, Studio, Tool, color, rgb, save_history};
 use crate::effects::{self, Clock};
 use crate::emotes::{self, EMOTES, PALETTE};
 use crate::link::Conn;
@@ -44,9 +44,14 @@ impl Studio {
         content.map(|r| r.and_then(|f| self.with_effect(f)))
     }
 
-    fn effect_list(&self) -> Vec<(u8, u8)> {
-        self.effect
-            .map_or(Vec::new(), |i| effects::preset(i, self.effect_amount))
+    pub(super) fn effect_list(&self) -> Vec<(u8, u8)> {
+        self.effects.iter().flatten().copied().collect()
+    }
+
+    /// A preset of [`effects::PRESETS`] fills the effect slots.
+    pub(super) fn set_effect_preset(&mut self, index: usize) {
+        let list = effects::preset(index, 6);
+        self.effects = std::array::from_fn(|i| list.get(i).copied());
     }
 
     /// The frame in an EFFECT frame when the effect layer is on.
@@ -58,22 +63,49 @@ impl Studio {
         proto::effect(&list, &frame).ok_or_else(|| "The screen is too large for an effect.".into())
     }
 
+    /// Up to two effects, each with its amount. A preset fills both.
     fn effect_editor(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Effect layer");
-        let mut options = vec![(None, "None")];
-        options.extend(
-            effects::PRESETS
-                .iter()
-                .enumerate()
-                .map(|(i, (name, _))| (Some(i), *name)),
-        );
-        theme::segmented(ui, &mut self.effect, &options);
-        if self.effect.is_some() {
-            theme::field(ui, "Amount", |ui| {
-                ui.add(egui::Slider::new(&mut self.effect_amount, 1..=10))
-            });
-            ui.label(theme::caption("The display draws the effect live above the screen."));
+        theme::section(ui, "Effects");
+        let kinds = [
+            effects::Kind::Snow,
+            effects::Kind::Fireworks,
+            effects::Kind::Sparkle,
+            effects::Kind::Lights,
+        ];
+        for slot in 0..self.effects.len() {
+            if slot > 0 && self.effects[slot - 1].is_none() {
+                break;
+            }
+            let label = format!("Effect {}", slot + 1);
+            let mut id = self.effects[slot].map(|(id, _)| id);
+            let mut options = vec![(None, "None")];
+            options.extend(kinds.iter().map(|&k| (Some(k as u8), k.name())));
+            theme::field(ui, &label, |ui| theme::segmented(ui, &mut id, &options));
+            let amount = self.effects[slot].map_or(6, |(_, a)| a);
+            self.effects[slot] = id.map(|id| (id, amount));
+            if let Some((_, amount)) = &mut self.effects[slot] {
+                theme::field(ui, "Amount", |ui| {
+                    ui.add(egui::Slider::new(amount, proto::EFFECT_AMOUNT))
+                });
+            }
         }
+        // An empty first slot takes the second effect.
+        if self.effects[0].is_none() {
+            self.effects.rotate_left(1);
+        }
+        theme::field(ui, "Combinations", |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (i, (name, list)) in effects::PRESETS.iter().enumerate() {
+                    if list.len() > 1 && ui.button(*name).clicked() {
+                        self.set_effect_preset(i);
+                    }
+                }
+            });
+        });
+        ui.label(theme::caption(
+            "Up to two effects above the screen. The display draws them live: more effects or a higher amount \
+             can lower its frame rate.",
+        ));
     }
 
     /// The frame for the content of a mode. Layers draws the layers again (not the cached message).
@@ -543,7 +575,7 @@ impl Studio {
     }
 
     fn image_editor(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        if self.bluetooth {
+        if self.platform != Platform::Desktop {
             let b = egui::Button::new("Choose an image…").min_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT));
             if ui.add(b).clicked() {
                 actions.push(Action::PickImage);

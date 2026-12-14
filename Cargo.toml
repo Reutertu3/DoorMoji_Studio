@@ -1,6 +1,6 @@
 [package]
 name = "doormoji-studio"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "Apache-2.0 OR GPL-3.0-only"
 description = "Companion app for the DoorMoji door display: text, pixel art, emotes, images and GIFs over Bluetooth LE"
@@ -16,7 +16,17 @@ required-features = ["desktop"]
 
 [features]
 # The desktop window: a test bench with the TCP link to the DoorMoji simulator.
-desktop = ["dep:eframe"]
+desktop = ["dep:eframe", "eframe/default"]
+# The browser version, served by the display (web.sh): WebGL, the link over HTTP.
+web = [
+    "dep:eframe",
+    "eframe/glow",
+    "eframe/default_fonts",
+    "dep:wasm-bindgen",
+    "dep:wasm-bindgen-futures",
+    "dep:web-sys",
+    "dep:js-sys",
+]
 
 [dependencies]
 log = "0.4"
@@ -25,7 +35,29 @@ image = { version = "0.25", default-features = false, features = ["gif", "png", 
 miniz_oxide = "0.8"
 color_quant = "1.1"
 ab_glyph = "0.2"
-eframe = { version = "0.37", optional = true }
+eframe = { version = "0.37", default-features = false, optional = true }
+web-time = "1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = { version = "0.2", optional = true }
+wasm-bindgen-futures = { version = "0.4", optional = true }
+js-sys = { version = "0.3", optional = true }
+web-sys = { version = "0.3", optional = true, features = [
+    "Document",
+    "Element",
+    "File",
+    "FileList",
+    "Headers",
+    "HtmlCanvasElement",
+    "HtmlInputElement",
+    "Location",
+    "Storage",
+    "Request",
+    "RequestCredentials",
+    "RequestInit",
+    "Response",
+    "Window",
+] }
 
 
 [target.'cfg(target_os = "android")'.dependencies]
@@ -45,3 +77,10 @@ strip = true
 # Image decoding and quantising are slow without optimisation.
 [profile.dev.package."*"]
 opt-level = 2
+
+# The browser version (web.sh): smaller, because the display serves it over Wi-Fi. wasm-bindgen needs the custom
+# sections: it strips the names itself.
+[profile.web]
+inherits = "release"
+opt-level = "z"
+strip = "debuginfo"

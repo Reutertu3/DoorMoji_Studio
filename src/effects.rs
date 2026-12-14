@@ -403,9 +403,13 @@ mod tests {
     /// The same test as `effect_checksum` in `sim/test.c` of the firmware, with the same value.
     #[test]
     fn same_rectangles_as_the_display() {
-        let mut fx = Fx::new(&[(1, 5), (2, 10), (3, 5), (4, 5)]);
+        let runs: [&[(u8, u8)]; 2] = [&[(1, 5), (2, 10)], &[(3, 5), (4, 5)]];
+        let mut fx = Fx::new(runs[0]);
         let mut sum = 0u32;
-        for _ in 0..300 {
+        for t in 0..600 {
+            if t == 300 {
+                fx = Fx::new(runs[1]);
+            }
             fx.step();
             for it in fx.items() {
                 let v = i32::from(it.x) * 7
@@ -417,7 +421,7 @@ mod tests {
                 sum = sum.wrapping_mul(31).wrapping_add(v as u32).wrapping_add(it.color);
             }
         }
-        assert_eq!(sum, 0x606F_BFE0, "{sum:#010X}");
+        assert_eq!(sum, 0xCE7B_EAA8, "{sum:#010X}");
     }
 
     #[test]
@@ -434,7 +438,7 @@ mod tests {
                 .all(|i| (-6..=800).contains(&i.x) && (-6..=480).contains(&i.y))
         );
         assert_eq!(Fx::new(&[(4, 1)]).items().len(), 200 + 3 * 10);
-        assert_eq!(Fx::new(&[(4, 10); 4]).items().len(), MAX_ITEMS);
+        assert!(Fx::new(&[(4, 10); 2]).items().len() <= MAX_ITEMS);
         assert!(Fx::new(&[(9, 5)]).items().is_empty());
     }
 

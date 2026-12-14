@@ -793,7 +793,7 @@ dependencies = [
 
 [[package]]
 name = "doormoji-studio"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ab_glyph",
  "android_logger",
@@ -804,9 +804,14 @@ dependencies = [
  "glow",
  "image",
  "jni 0.21.1",
+ "js-sys",
  "libc",
  "log",
  "miniz_oxide 0.8.9",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
 ]
 
 [[package]]
@@ -845,6 +850,7 @@ dependencies = [
  "egui-winit",
  "egui_glow",
  "egui_system_font_provider",
+ "glow",
  "glutin",
  "glutin-winit",
  "image",

@@ -33,9 +33,10 @@ it. It stays at its place while you edit below it. Select one of four modes belo
 | Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
 | Layers | Text, emotes and your drawing as layers on one screen. Tap a layer to select it. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. The app makes one image from the layers. |
 
-- **Effect layer** (below the editor of each mode) puts an animation above the screen: Snow, Christmas (snow and
-  fairy lights), Fireworks, New Year (fireworks and sparkle), Sparkle or Fairy lights. **Amount** sets how many
-  particles there are (1 to 10). The display draws the effect live; the preview shows the same particles
+- **Effects** (below the editor of each mode) puts up to two animations above the screen. **Effect 1** and
+  **Effect 2**: Snow, Fireworks, Sparkle or Fairy lights, each with its **Amount** (how many particles, 1 to 10).
+  **Combinations** sets both: Christmas (snow and fairy lights) or New Year (fireworks and sparkle). The display
+  cannot draw more than two effects at a good frame rate. The display draws the effect live; the preview shows the same particles
   (`src/effects.rs` and `main/effect.c` of the firmware are the same simulation). An old firmware cannot show
   effects: the app then tells you to update the firmware.
 - **Send to DoorMoji** sends the screen in the preview. The bar at the top shows the progress.
@@ -78,7 +79,7 @@ when no phone is paired.
 ## Structure
 
 The protocol, the image conversion, the link and the interface (egui) are plain Rust. They build and run on the
-computer. Only `src/android/` and `android/` are specific to Android.
+computer. Only `src/android/` and `android/` are specific to Android, and `src/web.rs` and `web/` to the browser.
 
 | Path | Content |
 | --- | --- |
@@ -89,9 +90,11 @@ computer. Only `src/android/` and `android/` are specific to Android.
 | `src/effects.rs` | The effects (snow, fireworks, sparkle, fairy lights): the same particles as `main/effect.c` of the firmware |
 | `src/emotes.rs` | The built-in emotes and the 16 colours of the pixel editor |
 | `src/link.rs` | The link state; TCP to the simulator |
+| `src/store.rs` | Settings, history and presets: files, or the local storage of the browser |
 | `src/ui/` | The interface: `mod.rs` (state, bar, navigation, Settings), `screen.rs` (Screen page), `sequence_page.rs` (Sequence page). `theme.rs` holds the design tokens and widgets of OxideFPV. |
 | `src/android/` | JNI, EGL and the render loop (from OxideFPV) |
 | `src/bin/desktop.rs` | The desktop test bench |
+| `src/web.rs`, `web/`, `web.sh` | The browser version: the display serves it at `/studio/`. The link is HTTP (`POST /api/frame`). |
 | `android/` | The Java part: activity, Bluetooth LE (`Ble.java`), manifest, resources |
 | `tests/simulator.rs` | End-to-end test with the DoorMoji simulator |
 
@@ -177,14 +180,33 @@ GitHub Actions ([.github/workflows/apk.yml](.github/workflows/apk.yml)) builds t
 stable signature, set the secrets `DOORMOJI_KEYSTORE_B64` (`base64 -w0 release.keystore`), `DOORMOJI_KEYSTORE_PASS`,
 `DOORMOJI_KEY_ALIAS` and `DOORMOJI_KEY_PASS`. Without them, a push fails; a pull request uses a new debug key.
 
+## Build the browser version
+
+The display serves DoorMoji Studio at `http://<display>/studio/` from its flash partition `studio`. The browser
+version is the same interface, with WebGL and the link over HTTP. It uses the login of the web page of the display.
+
+```sh
+./web.sh /home/work/esp-idf/Projects/2026/DoorMoji/studio-web   # then `idf.py flash` in the firmware project
+```
+
+`web.sh` needs the Rust target `wasm32-unknown-unknown` (Arch Linux: package `rust-wasm`) and `wasm-bindgen-cli` in
+the version of `wasm-bindgen` in `Cargo.lock` (`cargo install wasm-bindgen-cli --version 0.2.130 --locked`).
+
+To test it on the computer, start the simulator with the image of the partition:
+`sim/build/doormoji-sim --studio build/studio.bin`, log in on `http://127.0.0.1:8780`, then open
+`http://127.0.0.1:8780/studio/`.
+
 ## Known limits
 
 - The APK was not built yet on the development computer: it has no NDK and no rustup. The Android Rust code passes
   `cargo clippy` on the computer, and the Java code compiles against `android-34`.
 - The Bluetooth code was not tested with a display yet.
-- With all four effects at amount 10 the display draws about 12 frames per second. One effect at amount 6 gives
+- A screen has two effects at most: the display cannot draw more at a good frame rate. One effect at amount 6 gives
   20 (snow) to 28 (fireworks, sparkle, fairy lights) frames per second.
 - The app does not keep the pixel drawings after it closes.
+- The browser version keeps the settings, the history and the presets in the local storage of the browser (about
+  5 MB for each address of the display). A preset with many images can be too large: the app then tells it. It
+  loads images on the interface thread, so a large GIF stops the interface for a short time.
 
 ## Licence
 

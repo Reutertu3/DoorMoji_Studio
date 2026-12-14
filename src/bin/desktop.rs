@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use doormojistudio::link::Shared;
-use doormojistudio::ui::Studio;
+use doormojistudio::ui::{Platform, Studio};
 
 /// The Studio; for a screenshot the target file, the frame count and "saved".
 struct App(Studio, Option<String>, u32, Arc<AtomicBool>);
@@ -69,7 +69,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc| {
             let ctx = cc.egui_ctx.clone();
             shared.set_wake(Box::new(move || ctx.request_repaint()));
-            let mut studio = Studio::new(shared, config, false, "127.0.0.1:7777");
+            let mut studio = Studio::new(shared, config, Platform::Desktop, "127.0.0.1:7777");
             // DOORMOJI_VIEW=pixel DOORMOJI_SHOT=pixel.png: open a view, save a screenshot and quit.
             if let Ok(view) = std::env::var("DOORMOJI_VIEW") {
                 studio.bench_view(&view);
