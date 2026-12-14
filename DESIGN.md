@@ -54,6 +54,7 @@ The OSD tokens and `RAIL_WIDTH` of OxideFPV are not used.
 | Tabs (`theme::tabs`) | Equal parts over the full width, one row. Selected: command fill. For modes and for two or three options. |
 | Segmented (`theme::segmented`) | Parts of 72 minimum that wrap. For tools and grids. |
 | Field (`theme::field`) | The label as a caption in `muted` 4 above the control. |
+| Group (`theme::group`) | A frame with a `hairline` stroke, the control radius and a margin of 3. The heading is strong text at the top. For the parts of a page that belong together: the two effects, the parts of Settings. |
 | Navigation item (`theme::nav_item`) | Icon 18 below the top edge, caption 40 below it, `muted`. Selected: `command`, and a 3 rust line at the top edge. |
 | Card (sequence screen) | 1 hairline frame, `radius_control`, padding 8. Selected: 2 `command` frame. |
 | Progress bar | 8 high, `RADIUS_CONTROL`, with a caption below it. |
