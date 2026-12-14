@@ -8,7 +8,10 @@ import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.os.Build;
 import android.os.Bundle;
+import android.text.Editable;
 import android.text.InputType;
+import android.text.Selection;
+import android.text.SpannableStringBuilder;
 import android.view.Display;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -38,8 +41,18 @@ public final class MainActivity extends Activity {
     Ble ble;
     private Screen screen;
 
-    /** The surface; it is also the text editor for the soft keyboard. */
-    private static final class Screen extends SurfaceView {
+    /**
+     * The surface; it is also the text editor for the soft keyboard. The keyboard edits a copy of the focused text
+     * field of the interface (mirror): its text and selection go to Rust after each edit, and Rust sends its state
+     * back (imeState). So the keyboard sees the text, and the cursor slide on the space bar moves the cursor.
+     */
+    static final class Screen extends SurfaceView {
+        final Editable mirror = new SpannableStringBuilder();
+        /** Edits of the keyboard; Rust gives back the last one it has. */
+        int seq;
+        private String sentText = "";
+        private int sentStart = -1, sentEnd = -1;
+
         Screen(Context c) {
             super(c);
             setFocusable(true);
@@ -51,25 +64,109 @@ public final class MainActivity extends Activity {
             return true;
         }
 
+        /** The mirror after an edit of the keyboard: to Rust, if it changed. */
+        void report() {
+            String t = mirror.toString();
+            int a = Selection.getSelectionStart(mirror), b = Selection.getSelectionEnd(mirror);
+            if (t.equals(sentText) && a == sentStart && b == sentEnd) return;
+            sentText = t;
+            sentStart = a;
+            sentEnd = b;
+            Native.edit(t, Math.max(a, 0), Math.max(b, 0), ++seq);
+        }
+
+        /** The state of the focused field from Rust. Older than an edit of the keyboard: Rust has not seen it yet. */
+        void state(String text, int start, int end, int fromSeq, boolean restart, InputMethodManager imm) {
+            if (!restart && fromSeq != seq) return;
+            int n = text.length();
+            start = Math.min(Math.max(start, 0), n);
+            end = Math.min(Math.max(end, 0), n);
+            boolean changed = !text.equals(mirror.toString());
+            if (changed) mirror.replace(0, mirror.length(), text);
+            Selection.setSelection(mirror, start, end);
+            sentText = text;
+            sentStart = start;
+            sentEnd = end;
+            if (imm == null) return;
+            if (restart || changed) {
+                BaseInputConnection.removeComposingSpans(mirror);
+                imm.restartInput(this);
+            } else {
+                imm.updateSelection(this, start, end, BaseInputConnection.getComposingSpanStart(mirror),
+                        BaseInputConnection.getComposingSpanEnd(mirror));
+            }
+        }
+
         @Override
         public InputConnection onCreateInputConnection(EditorInfo info) {
             info.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE;
             info.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-            return new BaseInputConnection(this, false) {
+            info.initialSelStart = Selection.getSelectionStart(mirror);
+            info.initialSelEnd = Selection.getSelectionEnd(mirror);
+            return new BaseInputConnection(this, true) {
+                @Override
+                public Editable getEditable() {
+                    return mirror;
+                }
+
                 @Override
                 public boolean commitText(CharSequence text, int cursor) {
-                    String s = text.toString();
-                    if (s.equals("\n")) {
+                    // Enter goes to the interface as a key: a one-line field uses it to confirm.
+                    if (text.toString().equals("\n")) {
+                        finishComposingText();
                         Native.key(KeyEvent.KEYCODE_ENTER);
-                    } else if (!s.isEmpty()) {
-                        Native.text(s);
+                        return true;
                     }
-                    return true;
+                    boolean r = super.commitText(text, cursor);
+                    report();
+                    return r;
+                }
+
+                @Override
+                public boolean setComposingText(CharSequence text, int cursor) {
+                    boolean r = super.setComposingText(text, cursor);
+                    report();
+                    return r;
+                }
+
+                @Override
+                public boolean setComposingRegion(int start, int end) {
+                    boolean r = super.setComposingRegion(start, end);
+                    report();
+                    return r;
+                }
+
+                @Override
+                public boolean finishComposingText() {
+                    boolean r = super.finishComposingText();
+                    report();
+                    return r;
                 }
 
                 @Override
                 public boolean deleteSurroundingText(int before, int after) {
-                    for (int i = 0; i < before; i++) Native.key(KeyEvent.KEYCODE_DEL);
+                    boolean r = super.deleteSurroundingText(before, after);
+                    report();
+                    return r;
+                }
+
+                @Override
+                public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+                    boolean r = super.deleteSurroundingTextInCodePoints(before, after);
+                    report();
+                    return r;
+                }
+
+                @Override
+                public boolean setSelection(int start, int end) {
+                    boolean r = super.setSelection(start, end);
+                    report();
+                    return r;
+                }
+
+                @Override
+                public boolean performEditorAction(int action) {
+                    Native.key(KeyEvent.KEYCODE_ENTER);
                     return true;
                 }
 
@@ -84,7 +181,10 @@ public final class MainActivity extends Activity {
     static boolean key(KeyEvent e) {
         if (e.getAction() != KeyEvent.ACTION_DOWN) return true;
         int code = e.getKeyCode();
-        if (code == KeyEvent.KEYCODE_DEL || code == KeyEvent.KEYCODE_ENTER) {
+        if (code == KeyEvent.KEYCODE_DEL || code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_FORWARD_DEL
+                || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT
+                || code == KeyEvent.KEYCODE_DPAD_UP || code == KeyEvent.KEYCODE_DPAD_DOWN
+                || code == KeyEvent.KEYCODE_MOVE_HOME || code == KeyEvent.KEYCODE_MOVE_END) {
             Native.key(code);
             return true;
         }
@@ -177,6 +277,11 @@ public final class MainActivity extends Activity {
             r = insets.getSystemWindowInsetRight(); b = insets.getSystemWindowInsetBottom();
         }
         Native.metrics(getResources().getDisplayMetrics().density, l, t, r, b, display().getRefreshRate());
+    }
+
+    void imeState(String text, int start, int end, int seq, boolean restart) {
+        screen.state(text, start, end, seq, restart,
+                (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE));
     }
 
     void keyboard(boolean show) {

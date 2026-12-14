@@ -19,6 +19,10 @@ pub const SEQ_STEP: u8 = 0x06;
 pub const SEQ_END: u8 = 0x07;
 /// A TEXT or IMAGE with animated effects above it (`effects.rs`).
 pub const EFFECT: u8 = 0x08;
+/// A new name for the display (firmware 0.2.0).
+pub const RENAME: u8 = 0x09;
+/// One of the 6 quick statuses of the display (firmware 0.2.0).
+pub const PRESET: u8 = 0x0A;
 pub const RESULT: u8 = 0x80;
 
 pub fn crc32(data: &[u8]) -> u32 {
@@ -249,6 +253,40 @@ pub fn pin(pin: &str) -> Option<Vec<u8>> {
     (PIN_LEN.contains(&pin.len()) && pin.bytes().all(|b| b.is_ascii_digit())).then(|| frame(PIN, pin.as_bytes()))
 }
 
+/// Longest name of the display and longest label of a quick status, in bytes (`DM_NAME_MAX`, `DM_PRESET_LABEL_MAX`).
+pub const NAME_MAX: usize = 24;
+/// The quick statuses of the display, and the largest content of one (`DM_PRESETS`, `DM_PRESET_MAX`).
+pub const PRESETS: usize = 6;
+pub const PRESET_MAX: usize = 0x29000;
+
+/// A name or label that the display accepts: 1 to 24 bytes, no control characters.
+fn label_ok(s: &str) -> bool {
+    (1..=NAME_MAX).contains(&s.len()) && !s.chars().any(char::is_control)
+}
+
+/// A new name of the display. None: empty, too long, a control character, or a space at the start or end.
+pub fn rename(name: &str) -> Option<Vec<u8>> {
+    (label_ok(name) && name.trim() == name).then(|| frame(RENAME, name.as_bytes()))
+}
+
+/// Quick status `index` (0 to 5): a button `label` that shows `content`, a TEXT, IMAGE or EFFECT payload of type
+/// `kind`. None: a bad index, label or type, or content larger than [`PRESET_MAX`].
+pub fn preset(index: usize, label: &str, kind: u8, content: &[u8]) -> Option<Vec<u8>> {
+    if index >= PRESETS || !label_ok(label) || ![TEXT, IMAGE, EFFECT].contains(&kind) || content.len() > PRESET_MAX {
+        return None;
+    }
+    let mut p = vec![index as u8, label.len() as u8];
+    p.extend_from_slice(label.as_bytes());
+    p.push(kind);
+    p.extend_from_slice(content);
+    Some(frame(PRESET, &p))
+}
+
+/// Quick status `index` back to the built-in one of the firmware.
+pub fn preset_reset(index: usize) -> Option<Vec<u8>> {
+    (index < PRESETS).then(|| frame(PRESET, &[index as u8, 0, 0]))
+}
+
 /// The answer of the display to one message.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
@@ -276,7 +314,7 @@ impl Status {
 
     /// The text for the user. kind: the type of the message that the status answers.
     pub fn text(self, kind: u8) -> String {
-        match self {
+        let en: String = match self {
             Status::Ok if kind == BRIGHTNESS => "The brightness is set.".into(),
             Status::Ok if kind == PIN => "The PIN of the DoorMoji is changed.".into(),
             Status::Format if kind == PIN => "The DoorMoji refused the PIN. Use 4 to 8 digits.".into(),
@@ -286,15 +324,24 @@ impl Status {
             }
             Status::Format if kind == SEQ_BEGIN => "Update the DoorMoji firmware to play sequences.".into(),
             Status::Format if kind == EFFECT => "Update the DoorMoji firmware to show effects.".into(),
-            Status::Size if kind == SEQ_BEGIN => "The sequence is too large for the DoorMoji (8 MB).".into(),
+            Status::Ok if kind == RENAME => "The DoorMoji has its new name.".into(),
+            Status::Ok if kind == PRESET => "The quick status is saved on the DoorMoji.".into(),
+            Status::Format if kind == RENAME || kind == PRESET => {
+                "Update the DoorMoji firmware to 0.2.0 or later.".into()
+            }
+            Status::Size if kind == SEQ_BEGIN => "The sequence is too large for the DoorMoji (7 MB).".into(),
+            Status::Size if kind == PRESET => "Too large for a quick status (164 KB). Use a smaller image.".into(),
             Status::Ok => "Shown on the DoorMoji.".into(),
             Status::Crc => "Transfer error. Send again.".into(),
             Status::Format => "The DoorMoji cannot read this message. Update the firmware.".into(),
             Status::Size => "Too large for the DoorMoji.".into(),
             Status::Memory => "The DoorMoji has not enough memory for this.".into(),
             Status::Busy => "The DoorMoji is busy. Send again.".into(),
-            Status::Unknown(n) => format!("The DoorMoji gave the unknown status {n}."),
-        }
+            Status::Unknown(n) => {
+                return crate::i18n::tr("The DoorMoji gave the unknown status {}.").replace("{}", &n.to_string());
+            }
+        };
+        crate::i18n::tr(&en).to_string()
     }
 }
 
@@ -477,6 +524,29 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(image(&big), Err(EncodeError::TooLarge));
+    }
+
+    #[test]
+    fn rename_and_preset_frames() {
+        let (kind, p) = unframe_owned(&rename("Front door").unwrap());
+        assert_eq!((kind, p.as_slice()), (RENAME, b"Front door".as_slice()));
+        assert!(rename("").is_none() && rename(" door").is_none() && rename("door ").is_none());
+        assert!(rename("a\nb").is_none() && rename(&"x".repeat(25)).is_none() && rename(&"x".repeat(24)).is_some());
+        // 12 bytes of UTF-8 in 6 characters: the limit counts bytes.
+        assert!(rename(&"ü".repeat(12)).is_some() && rename(&"ü".repeat(13)).is_none());
+
+        let (kind, p) = unframe_owned(&preset(5, "Lunch", TEXT, &[1, 2, 3]).unwrap());
+        assert_eq!(kind, PRESET);
+        assert_eq!(p, [5, 5, b'L', b'u', b'n', b'c', b'h', TEXT, 1, 2, 3]);
+        assert!(preset(6, "x", TEXT, &[]).is_none() && preset(0, "", TEXT, &[]).is_none());
+        assert!(preset(0, "x", PIN, &[]).is_none() && preset(0, "x", IMAGE, &vec![0; PRESET_MAX + 1]).is_none());
+        assert_eq!(unframe_owned(&preset_reset(2).unwrap()), (PRESET, vec![2, 0, 0]));
+        assert!(preset_reset(6).is_none());
+    }
+
+    fn unframe_owned(f: &[u8]) -> (u8, Vec<u8>) {
+        let (k, p) = unframe(f).unwrap();
+        (k, p.to_vec())
     }
 
     #[test]

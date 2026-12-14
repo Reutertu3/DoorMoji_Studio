@@ -31,8 +31,25 @@ pub enum Msg {
     Image(Vec<u8>),
     /// Text from the soft keyboard.
     Text(String),
-    /// A key of the soft keyboard: Android KeyEvent code (67 delete, 66 enter).
+    /// A key of the soft keyboard: Android KeyEvent code.
     Key(i32),
+    /// The copy of the focused field in Java after an edit of the keyboard: text, selection (UTF-16), edit number.
+    Edit(String, usize, usize, i32),
+}
+
+/// A UTF-16 offset in `text` as a char index.
+fn char_index(text: &str, utf16: usize) -> usize {
+    let mut n = 0;
+    text.chars()
+        .take_while(|c| {
+            n += c.len_utf16();
+            n <= utf16
+        })
+        .count()
+}
+
+fn utf16_index(text: &str, chars: usize) -> usize {
+    text.chars().take(chars).map(char::len_utf16).sum()
 }
 
 /// Link progress can arrive often; the interface draws at 30 Hz at most for it. Touch input and the animations of
@@ -48,7 +65,16 @@ struct Gl {
     painter: egui_glow::Painter,
 }
 
-pub fn run(mut studio: Studio, rx: Receiver<Msg>, actions: impl Fn(Action), keyboard: impl Fn(bool)) {
+pub fn run(
+    mut studio: Studio,
+    rx: Receiver<Msg>,
+    actions: impl Fn(Action),
+    keyboard: impl Fn(bool),
+    ime: impl Fn(&str, usize, usize, i32, bool),
+) {
+    // The last edit of the keyboard that the interface has, and the field state that Java has.
+    let mut ime_seq = 0;
+    let mut ime_sent: Option<crate::ui::theme::Ime> = None;
     let ctx = egui::Context::default();
     let mut keyboard_shown = false;
     let mut gl: Option<Gl> = None;
@@ -157,6 +183,13 @@ pub fn run(mut studio: Studio, rx: Receiver<Msg>, actions: impl Fn(Action), keyb
                     let key = match code {
                         67 => Some(egui::Key::Backspace),
                         66 => Some(egui::Key::Enter),
+                        112 => Some(egui::Key::Delete),
+                        21 => Some(egui::Key::ArrowLeft),
+                        22 => Some(egui::Key::ArrowRight),
+                        19 => Some(egui::Key::ArrowUp),
+                        20 => Some(egui::Key::ArrowDown),
+                        122 => Some(egui::Key::Home),
+                        123 => Some(egui::Key::End),
                         _ => None,
                     };
                     if let Some(key) = key {
@@ -170,6 +203,12 @@ pub fn run(mut studio: Studio, rx: Receiver<Msg>, actions: impl Fn(Action), keyb
                             });
                         }
                     }
+                    input = true;
+                }
+                Msg::Edit(text, a, b, seq) => {
+                    let sel = (char_index(&text, a), char_index(&text, b));
+                    crate::ui::theme::ime_edit(&ctx, text, (sel.0.min(sel.1), sel.0.max(sel.1)));
+                    ime_seq = seq;
                     input = true;
                 }
             }
@@ -235,6 +274,16 @@ pub fn run(mut studio: Studio, rx: Receiver<Msg>, actions: impl Fn(Action), keyb
         for a in pending {
             actions(a);
         }
+        // The focused field to the copy in Java: a new field starts the keyboard again.
+        let now_ime = crate::ui::theme::ime_state(&ctx);
+        if let Some(st) = &now_ime
+            && ime_sent.as_ref() != Some(st)
+        {
+            let restart = ime_sent.as_ref().is_none_or(|p| p.id != st.id);
+            let (a, b) = (utf16_index(&st.text, st.sel.0), utf16_index(&st.text, st.sel.1));
+            ime(&st.text, a, b, ime_seq, restart);
+        }
+        ime_sent = now_ime;
         // A text field has the focus: the soft keyboard shows. A tap shows it again after the user closed it.
         let wants = ctx.text_edit_focused() || output.platform_output.ime.is_some();
         if wants != keyboard_shown || (wants && ctx.input(|i| i.pointer.any_click())) {

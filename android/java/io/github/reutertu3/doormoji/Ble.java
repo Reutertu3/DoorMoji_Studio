@@ -197,7 +197,7 @@ final class Ble {
                 gatt.discoverServices();
             } else if (state == BluetoothDevice.BOND_NONE && before == BluetoothDevice.BOND_BONDING) {
                 Native.bleError("Pairing failed. A new phone can pair in the first 2 minutes after the DoorMoji "
-                        + "is switched on.");
+                        + "is switched on, or after Allow a new phone in its Settings.");
                 main.post(Ble.this::disconnect);
             }
         }

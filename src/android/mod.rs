@@ -71,6 +71,28 @@ fn do_action(a: Action) {
     }
 }
 
+fn ime_state(text: &str, start: usize, end: usize, seq: i32, restart: bool) {
+    let Some(g) = global() else { return };
+    let Ok(mut env) = g.vm.attach_current_thread_permanently() else {
+        return;
+    };
+    let Ok(s) = env.new_string(text) else { return };
+    let class: &JClass = g.class.as_obj().into();
+    let args = [
+        JValue::Object(&s),
+        JValue::Int(start as i32),
+        JValue::Int(end as i32),
+        JValue::Int(seq),
+        JValue::Bool(u8::from(restart)),
+    ];
+    if env
+        .call_static_method(class, "imeState", "(Ljava/lang/String;IIIZ)V", &args)
+        .is_err()
+    {
+        let _ = env.exception_clear();
+    }
+}
+
 fn keyboard(show: bool) {
     call_java("keyboard", "(Z)V", &[JValue::Bool(u8::from(show))]);
 }
@@ -119,7 +141,7 @@ pub extern "system" fn Java_io_github_reutertu3_doormoji_Native_init(
     );
     let _ = std::thread::Builder::new()
         .name("interface".into())
-        .spawn(move || render::run(studio, rx, do_action, keyboard));
+        .spawn(move || render::run(studio, rx, do_action, keyboard, ime_state));
     let _ = GLOBAL.set(Global {
         shared,
         vm,
@@ -230,7 +252,15 @@ pub extern "system" fn Java_io_github_reutertu3_doormoji_Native_bleProgress(
 /// A message for the user from the Java side (Bluetooth off, no permission).
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_io_github_reutertu3_doormoji_Native_bleError(mut env: JNIEnv, _: JClass, text: JString) {
+    // Ble.java gives English, the key of the translation. A code in parentheses goes to the end.
     let text = string(&mut env, &text);
+    let text = match (text.find(" ("), text.find(')')) {
+        (Some(i), Some(j)) if j > i => {
+            let key = format!("{}{}", &text[..i], &text[j + 1..]);
+            format!("{} {}", crate::i18n::tr(&key), &text[i + 1..=j])
+        }
+        _ => crate::i18n::tr(&text).to_string(),
+    };
     if let Some(g) = global() {
         g.shared.update(|s| {
             s.sending = None;
@@ -260,6 +290,22 @@ pub extern "system" fn Java_io_github_reutertu3_doormoji_Native_text(mut env: JN
     let text = string(&mut env, &text);
     if let Some(g) = global() {
         let _ = g.ui.send(Msg::Text(text));
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_io_github_reutertu3_doormoji_Native_edit(
+    mut env: JNIEnv,
+    _: JClass,
+    text: JString,
+    start: jint,
+    end: jint,
+    seq: jint,
+) {
+    let text = string(&mut env, &text);
+    if let Some(g) = global() {
+        let _ =
+            g.ui.send(Msg::Edit(text, start.max(0) as usize, end.max(0) as usize, seq));
     }
 }
 

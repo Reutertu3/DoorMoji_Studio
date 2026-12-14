@@ -6,6 +6,7 @@
 
 pub mod effects;
 pub mod emotes;
+pub mod i18n;
 pub mod link;
 pub mod media;
 pub mod proto;

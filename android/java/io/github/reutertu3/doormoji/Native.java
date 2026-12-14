@@ -39,8 +39,11 @@ final class Native {
     /** Text from the soft keyboard. */
     static native void text(String text);
 
-    /** A KeyEvent code: 67 delete, 66 enter. */
+    /** A KeyEvent code: delete, enter, the arrows, home, end. */
     static native void key(int code);
+
+    /** The text and the selection (UTF-16) of the copy of the focused field after an edit of the keyboard. */
+    static native void edit(String text, int start, int end, int seq);
 
     // Calls from Rust.
 
@@ -64,6 +67,11 @@ final class Native {
     static void pickImage() {
         MainActivity a = activity.get();
         if (a != null) a.runOnUiThread(a::pickImage);
+    }
+
+    static void imeState(String text, int start, int end, int seq, boolean restart) {
+        MainActivity a = activity.get();
+        if (a != null) a.runOnUiThread(() -> a.imeState(text, start, end, seq, restart));
     }
 
     static void keyboard(boolean show) {

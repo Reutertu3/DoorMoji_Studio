@@ -33,8 +33,8 @@ it. It stays at its place while you edit below it. Select one of four modes belo
 | Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
 | Layers | Text, emotes and your drawing as layers on one screen. Tap a layer to select it. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. The app makes one image from the layers. |
 
-- **Effects** (below the editor of each mode; tap the header to open it) puts up to two animations above the screen. **Effect 1** and
-  **Effect 2**: Snow, Fireworks, Sparkle or Fairy lights, each with its **Amount** (how many particles, 1 to 10).
+- **Effects** (below the editor of each mode; tap the header to open it) puts up to two animations above the screen. **First effect** and
+  **Second effect**: Snow, Fireworks, Sparkle or Fairy lights, each with its **Amount** (how many particles, 1 to 10).
   **Combinations** sets both: Christmas (snow and fairy lights) or New Year (fireworks and sparkle). The display
   cannot draw more than two effects at a good frame rate. The display draws the effect live; the preview shows the same particles
   (`src/effects.rs` and `main/effect.c` of the firmware are the same simulation). An old firmware cannot show
@@ -55,14 +55,20 @@ Flip clock, Flip disc, Dissolve, Blinds).
 - **Saved screens** (below the effects on the Screen page) keeps a Text, Pixel or Layers screen with its effects.
   **Load** opens it again in its editor, so that you can change it. Images are not kept there: add the image to a
   sequence and save the sequence.
+- **Edit** (in the row of a screen) opens the screen in its editor on the Screen page. **Update screen** puts the
+  changed screen back into the sequence. **Cancel** keeps the old screen.
 - **Send sequence** sends the sequence to the display. The display keeps it and plays it, also after a power
   cycle. The bar at the top shows the progress of each screen. An old firmware cannot play sequences: the app
   then tells you to update the firmware.
 
 ### Settings
 
-- The brightness of the display and a new PIN of the display.
-- The link (Bluetooth or simulator) and the theme (Dark, Bright, Glass).
+- **Display**: the name of the display (1 to 24 characters), the brightness and a new PIN.
+- **Quick statuses**: the six buttons of the touch menu. Select a button, give it a label, then push **Save the
+  Screen page here**. **Back to the built-in one** restores the button.
+- **Connection**: **Connect automatically**. The app connects again after a lost link, and connects to the known
+  display at start. On the desktop, the address of the simulator.
+- **Appearance**: the theme (Dark, Bright, Glass) and the language (English, Deutsch).
 - **PIN** sets the PIN of the Settings page of the touch menu and of the web page of the display: 4 to 8 digits.
   The old PIN is not necessary, because only a paired phone can send it. The display keeps the PIN after a power
   cycle.
@@ -141,11 +147,11 @@ Without `DOORMOJI_SIM`, this test does nothing.
 
 ### Android emulator
 
-The emulator has no Bluetooth link to a DoorMoji. Use the simulator:
+The emulator has no Bluetooth link to a DoorMoji.
 
-1. Start the simulator on the computer.
-2. Install the app on the emulator: `./build.sh --emulator --install`.
-3. In **Settings**, set **Link** to **Simulator**. The address `10.0.2.2:7777` is the computer.
+1. Install the app on the emulator: `./build.sh --emulator --install`.
+The Android app has no simulator link. Use the emulator to test the interface and the keyboard only. To test the
+link, use the desktop test bench.
 
 ## Build the APK
 
