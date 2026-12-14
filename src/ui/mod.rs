@@ -63,6 +63,8 @@ pub struct Settings {
     pub known: bool,
     /// The labels of the quick statuses that this app sent to the display; empty: the built-in one.
     pub labels: [String; proto::PRESETS],
+    /// The last colour calibration that this app sent (`proto::calib`).
+    pub calib: [u8; 6],
 }
 
 /// The built-in quick statuses of the firmware (`DM_QUICK_STATUSES`).
@@ -93,6 +95,14 @@ impl Settings {
                 ("lang", "de") => s.lang = Lang::De,
                 ("auto", v) => s.auto = v == "1",
                 ("known", v) => s.known = v == "1",
+                ("calib", v) => {
+                    let n: Vec<u8> = v.split(',').filter_map(|x| x.parse().ok()).collect();
+                    if let Ok(c) = <[u8; 6]>::try_from(n)
+                        && proto::calib(c).is_some()
+                    {
+                        s.calib = c;
+                    }
+                }
                 (k, v) if k.starts_with("label") => {
                     if let Some(l) = k[5..].parse::<usize>().ok().and_then(|i| s.labels.get_mut(i)) {
                         *l = v.chars().filter(|c| !c.is_control()).collect();
@@ -123,6 +133,8 @@ impl Settings {
             u8::from(self.auto),
             u8::from(self.known)
         );
+        let c = self.calib.map(|v| v.to_string()).join(",");
+        text += &format!("calib={c}\n");
         for (i, l) in self.labels.iter().enumerate() {
             text += &format!("label{i}={l}\n");
         }
@@ -320,6 +332,7 @@ impl Studio {
             auto: true,
             known: false,
             labels: Default::default(),
+            calib: proto::CALIB_NEUTRAL,
         };
         let mut settings = Settings::load(&settings_path, default.clone());
         // The simulator is a test bench for the desktop build only.
@@ -841,6 +854,7 @@ impl Studio {
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
                             theme::title(ui, "Settings");
                             theme::group(ui, "Display", |ui| self.display_settings(ui, ready, actions));
+                            theme::group(ui, "Screen colours", |ui| self.colour_settings(ui, ready, actions));
                             theme::group(ui, "Quick statuses", |ui| self.quick_statuses(ui, ready, actions));
                             theme::group(ui, "Connection", |ui| {
                                 ui.checkbox(&mut self.settings.auto, tr("Connect automatically"));
@@ -889,6 +903,43 @@ impl Studio {
         }
         if before != self.settings {
             self.settings.save(&self.settings_path);
+        }
+    }
+
+    /// The colour calibration of the panel. The display shows each change when the slider is released.
+    fn colour_settings(&mut self, ui: &mut egui::Ui, ready: bool, actions: &mut Vec<Action>) {
+        ui.label(theme::caption(
+            "Each panel drifts in its own way. If grey is not grey, decrease the gain of the colour that is too strong.",
+        ));
+        const NAMES: [&str; 6] = ["Saturation", "Contrast", "Gamma", "Red", "Green", "Blue"];
+        let mut send = false;
+        let width = (ui.available_width() - 96.0).max(80.0);
+        for (i, name) in NAMES.iter().enumerate() {
+            theme::field(ui, name, |ui| {
+                ui.spacing_mut().slider_width = width;
+                let r = ui.add_enabled(
+                    ready,
+                    egui::Slider::new(&mut self.settings.calib[i], proto::CALIB_MIN[i]..=proto::CALIB_MAX[i])
+                        .suffix(" %"),
+                );
+                send |= r.drag_stopped() || (r.changed() && !r.dragged());
+            });
+        }
+        if ui
+            .add_enabled(
+                ready && self.settings.calib != proto::CALIB_NEUTRAL,
+                egui::Button::new(tr("Reset")),
+            )
+            .clicked()
+        {
+            self.settings.calib = proto::CALIB_NEUTRAL;
+            send = true;
+        }
+        if send
+            && ready
+            && let Some(f) = proto::calib(self.settings.calib)
+        {
+            self.send(f, actions);
         }
     }
 
@@ -1173,6 +1224,7 @@ mod tests {
                 String::new(),
                 "x=y".into(),
             ],
+            calib: [0, 150, 200, 50, 80, 150],
         };
         s.save(&path);
         let d = Settings {
@@ -1184,6 +1236,7 @@ mod tests {
             auto: true,
             known: false,
             labels: Default::default(),
+            calib: proto::CALIB_NEUTRAL,
         };
         assert_eq!(Settings::load(&path, d), s);
         let _ = std::fs::remove_file(path);

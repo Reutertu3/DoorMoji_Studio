@@ -151,10 +151,30 @@ fn simulator_shows_all_kinds() {
     let emote = proto::image(&emotes::EMOTES[2].image()).unwrap();
     let snow = proto::effect(&[(1, 6)], &emote).unwrap();
     let (kind, payload) = proto::unframe(&snow).unwrap();
-    send(&shared, "quick status", proto::preset(4, "Lunch 🍕", kind, payload).unwrap());
-    send(&shared, "quick status back to built-in", proto::preset_reset(4).unwrap());
+    send(
+        &shared,
+        "quick status",
+        proto::preset(4, "Lunch 🍕", kind, payload).unwrap(),
+    );
+    send(
+        &shared,
+        "quick status back to built-in",
+        proto::preset_reset(4).unwrap(),
+    );
+    send(&shared, "colours", proto::calib([90, 100, 100, 100, 80, 100]).unwrap());
+    send(
+        &shared,
+        "colours back to neutral",
+        proto::calib(proto::CALIB_NEUTRAL).unwrap(),
+    );
     // The display refuses a bad name.
     let bad = proto::frame(proto::RENAME, b" door");
+    assert!(shared.begin_send(&bad));
+    shared.tcp_send(bad);
+    wait(&shared, |s| s.sending.is_none());
+    assert_eq!(shared.state().message.clone().map(|m| m.0), Some(false));
+    // The display refuses colours out of their limits.
+    let bad = proto::frame(proto::CALIB, &[100, 200, 100, 100, 100, 100]);
     assert!(shared.begin_send(&bad));
     shared.tcp_send(bad);
     wait(&shared, |s| s.sending.is_none());

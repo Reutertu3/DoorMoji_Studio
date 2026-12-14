@@ -23,6 +23,7 @@ pub const EFFECT: u8 = 0x08;
 pub const RENAME: u8 = 0x09;
 /// One of the 6 quick statuses of the display (firmware 0.2.0).
 pub const PRESET: u8 = 0x0A;
+pub const CALIB: u8 = 0x0B;
 pub const RESULT: u8 = 0x80;
 
 pub fn crc32(data: &[u8]) -> u32 {
@@ -287,6 +288,19 @@ pub fn preset_reset(index: usize) -> Option<Vec<u8>> {
     (index < PRESETS).then(|| frame(PRESET, &[index as u8, 0, 0]))
 }
 
+/// The colour calibration of the panel, in percent (100: no change): saturation, contrast, gamma, and the gain of
+/// red, green and blue. The limits of each value (`dm_calib_min`, `dm_calib_max`).
+pub const CALIB_MIN: [u8; 6] = [0, 50, 50, 50, 50, 50];
+pub const CALIB_MAX: [u8; 6] = [200, 150, 200, 150, 150, 150];
+pub const CALIB_NEUTRAL: [u8; 6] = [100; 6];
+
+/// New colours of the panel. None: a value out of its limits.
+pub fn calib(v: [u8; 6]) -> Option<Vec<u8>> {
+    (0..6)
+        .all(|i| (CALIB_MIN[i]..=CALIB_MAX[i]).contains(&v[i]))
+        .then(|| frame(CALIB, &v))
+}
+
 /// The answer of the display to one message.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Status {
@@ -325,6 +339,8 @@ impl Status {
             Status::Format if kind == SEQ_BEGIN => "Update the DoorMoji firmware to play sequences.".into(),
             Status::Format if kind == EFFECT => "Update the DoorMoji firmware to show effects.".into(),
             Status::Ok if kind == RENAME => "The DoorMoji has its new name.".into(),
+            Status::Ok if kind == CALIB => "The colours of the DoorMoji are set.".into(),
+            Status::Format if kind == CALIB => "Update the DoorMoji firmware to 0.2.1 or later.".into(),
             Status::Ok if kind == PRESET => "The quick status is saved on the DoorMoji.".into(),
             Status::Format if kind == RENAME || kind == PRESET => {
                 "Update the DoorMoji firmware to 0.2.0 or later.".into()
@@ -524,6 +540,14 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(image(&big), Err(EncodeError::TooLarge));
+    }
+
+    #[test]
+    fn calib_frames() {
+        let (kind, p) = unframe_owned(&calib([0, 150, 200, 50, 80, 150]).unwrap());
+        assert_eq!((kind, p.as_slice()), (CALIB, [0, 150, 200, 50, 80, 150].as_slice()));
+        assert!(calib(CALIB_NEUTRAL).is_some() && calib(CALIB_MIN).is_some() && calib(CALIB_MAX).is_some());
+        assert!(calib([201, 100, 100, 100, 100, 100]).is_none() && calib([100, 49, 100, 100, 100, 100]).is_none());
     }
 
     #[test]

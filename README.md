@@ -41,6 +41,7 @@ Make text, pixel art, images and animations on your phone. Send them to the disp
 | ❄️ **Effects** | Snow, fireworks, sparkle and fairy lights. Two effects on one screen. |
 | 🎞️ **Sequences** | Screens one after the other, with 7 transitions. Edit a screen in the sequence. |
 | ⭐ **Quick statuses** | Put your own screens on the six buttons of the display. |
+| 🎨 **Screen colours** | Correct the colours of the panel: saturation, contrast, gamma, RGB gain. |
 | 🔄 **Auto-connect** | The app connects again automatically after a lost link. |
 | 🌐 **Languages** | English and German. |
 
@@ -113,6 +114,7 @@ A sequence shows screens one after the other, in order or in random order.
 | Group | Function |
 | :--- | :--- |
 | **Display** | The name of the display (1 to 24 characters), the brightness, a new PIN. |
+| **Screen colours** | Saturation, contrast, gamma and the gain of red, green and blue. The display shows each change when you release the slider. **Reset** sets all values to 100 %. |
 | **Quick statuses** | The six buttons of the display. Select a button, type a label, push **Save the Screen page here**. |
 | **Connection** | **Connect automatically**. On the computer: the address of the simulator. |
 | **Appearance** | The theme (Dark, Bright, Glass) and the language (English, Deutsch). |
