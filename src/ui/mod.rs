@@ -218,6 +218,13 @@ pub struct Studio {
     seq_full: bool,
     presets: Vec<String>,
 
+    /// The preset of the effect layer (an index in [`crate::effects::PRESETS`]) and its amount, 1 to 10.
+    effect: Option<usize>,
+    effect_amount: u8,
+    /// The effects of the screen preview and of the sequence preview (with its step).
+    fx: Option<crate::effects::Clock>,
+    seq_fx: Option<(usize, crate::effects::Clock)>,
+
     new_pin: String,
 }
 
@@ -296,6 +303,10 @@ impl Studio {
             seq_real: false,
             seq_full: false,
             presets: Vec::new(),
+            effect: None,
+            effect_amount: 6,
+            fx: None,
+            seq_fx: None,
             new_pin: String::new(),
         };
         studio.history = load_history(&studio.history_path());
@@ -325,11 +336,15 @@ impl Studio {
         true
     }
 
-    /// The desktop test bench: opens a view by name (text, pixel, image, layers, emotes, sequence, settings), for
+    /// The desktop test bench: opens a view by name (text, effect, pixel, image, layers, emotes, sequence, settings), for
     /// screenshots.
     pub fn bench_view(&mut self, view: &str) {
         self.page = Page::Screen;
         match view {
+            "effect" => {
+                self.text = "Merry Christmas".into();
+                self.effect = Some(1);
+            }
             "pixel" => self.mode = Mode::Pixel,
             "image" => self.mode = Mode::Image,
             "emotes" => {
@@ -405,9 +420,13 @@ impl Studio {
     }
 
     fn send(&mut self, data: Vec<u8>, actions: &mut Vec<Action>) {
-        if !self.shared.begin_send(&data) {
-            return;
+        if self.shared.begin_send(&data) {
+            self.transmit(data, actions);
         }
+    }
+
+    /// The bytes of one frame to the display. `send` and `begin_frames` mark the send first.
+    fn transmit(&mut self, data: Vec<u8>, actions: &mut Vec<Action>) {
         match self.settings.transport {
             Transport::Simulator => self.shared.tcp_send(data),
             Transport::Bluetooth => actions.push(Action::BleSend(data)),
@@ -481,6 +500,10 @@ impl Studio {
         }
         let mut actions = Vec::new();
         self.shared.check_timeout();
+        // The next frame of a sequence, after the RESULT OK of the frame before.
+        if let Some(next) = self.shared.take_outbox() {
+            self.transmit(next, &mut actions);
+        }
         if let Some(rx) = &self.loading
             && let Ok(result) = rx.try_recv()
         {
@@ -521,7 +544,7 @@ impl Studio {
                 self.screen_page(ui, &mut actions);
             }
             Page::Sequence => {
-                self.sequence_actions(ui);
+                self.sequence_actions(ui, &mut actions);
                 self.sequence_page(ui);
             }
             Page::Settings => self.settings_page(ui, &mut actions),

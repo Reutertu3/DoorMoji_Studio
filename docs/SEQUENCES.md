@@ -28,7 +28,7 @@ during its hold time.
 | Protocol frames SEQ_BEGIN, SEQ_STEP, SEQ_END | Done: `PROTOCOL.md` of the firmware, `Sequence::frames`, tests |
 | Firmware: storage, playback, transitions | Done: `main/seq.c`, `main/player.c` |
 | Simulator and tests | Done: `sim/test.c`, `sim/content_test.c`, `tests/simulator.rs` |
-| DoorMoji Studio: send a sequence | `src/link.rs` sends a queue of frames (`begin_frames`, `take_outbox`). To do: the Send button of the Sequence page and a call of `take_outbox` in the interface loop. |
+| DoorMoji Studio: send a sequence | Done: **Send sequence** on the Sequence page; `src/link.rs` sends a queue of frames (`begin_frames`, `take_outbox`) |
 
 ## Format of a sequence
 
@@ -48,12 +48,12 @@ One step:
 
 | Offset | Size | Content |
 | --- | --- | --- |
-| 0 | 1 | Type: 0x01 TEXT or 0x02 IMAGE |
+| 0 | 1 | Type: 0x01 TEXT, 0x02 IMAGE or 0x08 EFFECT |
 | 1 | 1 | Transition (table below) |
 | 2 | 2 | Transition time in ms, 0 to 5000 |
 | 4 | 4 | Hold time in ms, 500 to 86 400 000 |
 | 8 | 4 | Payload length *L*, maximum 1 048 576 |
-| 12 | *L* | The TEXT or IMAGE payload, as in `PROTOCOL.md` |
+| 12 | *L* | The TEXT, IMAGE or EFFECT payload, as in `PROTOCOL.md` |
 
 The transition of step 0 applies when the sequence starts again after the last step (in order) or when step 0
 comes after another step (random).

@@ -6,6 +6,7 @@ use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, TextureOptions, Vec2, p
 
 use super::theme::{self, Icon};
 use super::{Action, Drag, HISTORY_MAX, Mode, Placed, SeqItem, Studio, Tool, color, rgb, save_history};
+use crate::effects::{self, Clock};
 use crate::emotes::{self, EMOTES, PALETTE};
 use crate::link::Conn;
 use crate::media::Fit;
@@ -36,9 +37,42 @@ impl Placed {
 impl Studio {
     /// The message for Send: the content of the mode.
     pub(super) fn message(&self) -> Option<Result<Vec<u8>, String>> {
-        match self.mode {
+        let content = match self.mode {
             Mode::Layers if !self.layers.is_empty() => self.composed.as_ref().map(|(_, _, m)| m.clone()),
             mode => self.frame_for(mode),
+        };
+        content.map(|r| r.and_then(|f| self.with_effect(f)))
+    }
+
+    fn effect_list(&self) -> Vec<(u8, u8)> {
+        self.effect
+            .map_or(Vec::new(), |i| effects::preset(i, self.effect_amount))
+    }
+
+    /// The frame in an EFFECT frame when the effect layer is on.
+    fn with_effect(&self, frame: Vec<u8>) -> Result<Vec<u8>, String> {
+        let list = self.effect_list();
+        if list.is_empty() {
+            return Ok(frame);
+        }
+        proto::effect(&list, &frame).ok_or_else(|| "The screen is too large for an effect.".into())
+    }
+
+    fn effect_editor(&mut self, ui: &mut egui::Ui) {
+        theme::section(ui, "Effect layer");
+        let mut options = vec![(None, "None")];
+        options.extend(
+            effects::PRESETS
+                .iter()
+                .enumerate()
+                .map(|(i, (name, _))| (Some(i), *name)),
+        );
+        theme::segmented(ui, &mut self.effect, &options);
+        if self.effect.is_some() {
+            theme::field(ui, "Amount", |ui| {
+                ui.add(egui::Slider::new(&mut self.effect_amount, 1..=10))
+            });
+            ui.label(theme::caption("The display draws the effect live above the screen."));
         }
     }
 
@@ -102,6 +136,7 @@ impl Studio {
                             Mode::Image => self.image_editor(ui, actions),
                             Mode::Layers => self.layers_editor(ui),
                         });
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.effect_editor(ui));
                     });
                 });
             });
@@ -180,8 +215,10 @@ impl Studio {
             let text = format!("A sequence has {} screens at most.", sequence::MAX_STEPS);
             return self.note(ui, false, text);
         }
-        let Some(Ok(frame)) = self.frame_for(self.mode) else {
-            return;
+        let frame = match self.frame_for(self.mode).map(|r| r.and_then(|f| self.with_effect(f))) {
+            Some(Ok(frame)) => frame,
+            Some(Err(e)) => return self.note(ui, false, e),
+            None => return,
         };
         let Some((kind, payload)) = proto::unframe(&frame) else {
             return;
@@ -304,6 +341,8 @@ impl Studio {
                 }
             }
         }
+        let list = self.effect_list();
+        paint_effects(ui, &painter, rect, &mut self.fx, &list);
         painter.rect_stroke(rect, 0.0, Stroke::new(1.0, theme::hairline()), egui::StrokeKind::Inside);
     }
 
@@ -850,6 +889,40 @@ fn indexed(painter: &egui::Painter, rect: Rect, w: usize, h: usize, px: &[u8], p
         }
     }
     area
+}
+
+/// The effects `list` above the 800 x 480 screen in `rect`, as the display draws them. A new list starts again.
+pub(super) fn paint_effects(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    clock: &mut Option<Clock>,
+    list: &[(u8, u8)],
+) {
+    if list.is_empty() {
+        *clock = None;
+        return;
+    }
+    let now = ui.input(|i| i.time);
+    let c = match clock {
+        Some(c) if c.effects() == list => c,
+        _ => clock.insert(Clock::new(list, now)),
+    };
+    c.advance(now);
+    let s = rect.width() / proto::WIDTH as f32;
+    for it in c.fx.items() {
+        let r = Rect::from_min_size(
+            rect.min + vec2(f32::from(it.x), f32::from(it.y)) * s,
+            vec2(f32::from(it.w), f32::from(it.h)) * s,
+        );
+        let [_, red, green, blue] = it.color.to_be_bytes();
+        painter.rect_filled(
+            r,
+            f32::from(it.radius) * s,
+            Color32::from_rgba_unmultiplied(red, green, blue, it.opa),
+        );
+    }
+    ui.ctx().request_repaint_after(Duration::from_millis(effects::TICK_MS));
 }
 
 pub(super) fn emote_kind(i: usize) -> Kind {

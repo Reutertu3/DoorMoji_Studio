@@ -33,6 +33,11 @@ it. It stays at its place while you edit below it. Select one of four modes belo
 | Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
 | Layers | Text, emotes and your drawing as layers on one screen. Tap a layer to select it. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. The app makes one image from the layers. |
 
+- **Effect layer** (below the editor of each mode) puts an animation above the screen: Snow, Christmas (snow and
+  fairy lights), Fireworks, New Year (fireworks and sparkle), Sparkle or Fairy lights. **Amount** sets how many
+  particles there are (1 to 10). The display draws the effect live; the preview shows the same particles
+  (`src/effects.rs` and `main/effect.c` of the firmware are the same simulation). An old firmware cannot show
+  effects: the app then tells you to update the firmware.
 - **Send to DoorMoji** sends the screen in the preview. The bar at the top shows the progress.
 - **Add to sequence** adds the screen in the preview to the end of the sequence.
 - **Clear**, **Remove** and **Delete** ask for a second tap ("Confirm?").
@@ -46,7 +51,9 @@ Flip clock, Flip disc, Dissolve, Blinds).
   Full screen. Turn the phone for a larger picture. Back closes the full screen.
 - **Real times in the preview** uses the times of the screens. Without it, each screen stays 2 s at most.
 - **Presets** keeps sequences on the phone.
-- The display cannot play sequences yet: see [docs/SEQUENCES.md](docs/SEQUENCES.md).
+- **Send sequence** sends the sequence to the display. The display keeps it and plays it, also after a power
+  cycle. The bar at the top shows the progress of each screen. An old firmware cannot play sequences: the app
+  then tells you to update the firmware.
 
 ### Settings
 
@@ -79,6 +86,7 @@ computer. Only `src/android/` and `android/` are specific to Android.
 | `src/media.rs` | Image files to an indexed image: scale, crop, palette (exact colours or NeuQuant) |
 | `src/scene.rs` | The layers of the Compose tab and the image made from them |
 | `src/sequence.rs` | Sequences: the format of the presets, the order and the transitions |
+| `src/effects.rs` | The effects (snow, fireworks, sparkle, fairy lights): the same particles as `main/effect.c` of the firmware |
 | `src/emotes.rs` | The built-in emotes and the 16 colours of the pixel editor |
 | `src/link.rs` | The link state; TCP to the simulator |
 | `src/ui/` | The interface: `mod.rs` (state, bar, navigation, Settings), `screen.rs` (Screen page), `sequence_page.rs` (Sequence page). `theme.rs` holds the design tokens and widgets of OxideFPV. |
@@ -174,6 +182,8 @@ stable signature, set the secrets `DOORMOJI_KEYSTORE_B64` (`base64 -w0 release.k
 - The APK was not built yet on the development computer: it has no NDK and no rustup. The Android Rust code passes
   `cargo clippy` on the computer, and the Java code compiles against `android-34`.
 - The Bluetooth code was not tested with a display yet.
+- With all four effects at amount 10 the display draws about 12 frames per second. One effect at amount 6 gives
+  20 (snow) to 28 (fireworks, sparkle, fairy lights) frames per second.
 - The app does not keep the pixel drawings after it closes.
 
 ## Licence

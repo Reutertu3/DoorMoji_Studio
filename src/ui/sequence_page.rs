@@ -6,8 +6,11 @@ use std::time::Duration;
 
 use egui::{Color32, Rect, RichText, Sense, Stroke, TextureOptions, pos2, vec2};
 
+use super::screen::paint_effects;
 use super::theme::{self, Icon};
-use super::{Page, SeqItem, Studio, color_image, list_presets, preset_path};
+use super::{Action, Page, SeqItem, Studio, color_image, list_presets, preset_path};
+use crate::effects;
+use crate::link::Conn;
 use crate::proto;
 use crate::sequence::{self, Decoded, Player, Sequence, Transition, View};
 
@@ -141,6 +144,23 @@ impl Studio {
                 Color32::WHITE,
             );
         }
+        // The display starts the effects of a screen again on each new screen, and draws none in a transition.
+        let step = match view {
+            Some(View::Hold { step, .. }) => Some(step),
+            _ => None,
+        };
+        let list = step.and_then(|i| self.effects_of(i)).unwrap_or_default();
+        let mut clock = self.seq_fx.take().filter(|(i, _)| Some(*i) == step).map(|(_, c)| c);
+        paint_effects(ui, painter, rect, &mut clock, &list);
+        self.seq_fx = step.zip(clock);
+    }
+
+    fn effects_of(&self, i: usize) -> Option<Vec<(u8, u8)>> {
+        let s = &self.seq.get(i)?.step;
+        if s.kind != proto::EFFECT {
+            return None;
+        }
+        proto::parse_effect(&s.payload).map(|e| e.0)
     }
 
     fn start_preview(&mut self, now: f64) {
@@ -296,6 +316,19 @@ impl Studio {
 
     /// A short name of a step: the first line of a text, or the size of an image.
     fn describe(&mut self, i: usize) -> String {
+        let mut text = self.describe_content(i);
+        if let Some(list) = self.effects_of(i) {
+            let names: Vec<&str> = list
+                .iter()
+                .filter_map(|&(id, _)| effects::Kind::from_id(id))
+                .map(|k| k.name())
+                .collect();
+            text = format!("{text} · {}", names.join(" + "));
+        }
+        text
+    }
+
+    fn describe_content(&mut self, i: usize) -> String {
         match self.decoded(i).as_deref() {
             Some(Decoded::Text(t)) => {
                 let line = t.text.lines().next().unwrap_or_default();
@@ -492,28 +525,40 @@ impl Studio {
         }
     }
 
-    /// The action bar of the Sequence page. The display cannot play a sequence before a firmware update.
-    pub(super) fn sequence_actions(&mut self, ui: &mut egui::Ui) {
+    fn current_sequence(&self) -> Sequence {
+        Sequence {
+            name: self.seq_name.trim().into(),
+            random: self.seq_random,
+            steps: self.seq.iter().map(|i| i.step.clone()).collect(),
+        }
+    }
+
+    /// The action bar of the Sequence page: the status line and Send.
+    pub(super) fn sequence_actions(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
         egui::Panel::bottom("seq-actions")
             .frame(egui::Frame::new().fill(theme::surface()).inner_margin(theme::EDGE))
             .show(ui, |ui| {
+                let (ready, sending) = {
+                    let s = self.shared.state();
+                    (s.conn == Conn::Ready, s.sending.is_some())
+                };
                 self.status_line(ui, None, false);
-                ui.add_enabled(
-                    false,
-                    theme::primary("Send sequence").min_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT)),
+                let label = if sending { "Sending…" } else { "Send sequence" };
+                let send = ui.add_enabled(
+                    ready && !sending && !self.seq.is_empty(),
+                    theme::primary(label).min_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT)),
                 );
-                ui.label(theme::caption(
-                    "Needs a firmware update of the DoorMoji. Save the sequence as a preset.",
-                ));
+                if send.clicked()
+                    && let Some(first) = self.shared.begin_frames(self.current_sequence().frames())
+                {
+                    self.notice = None;
+                    self.transmit(first, actions);
+                }
             });
     }
 
     fn save_preset(&mut self, ui: &egui::Ui) {
-        let seq = Sequence {
-            name: self.seq_name.trim().into(),
-            random: self.seq_random,
-            steps: self.seq.iter().map(|i| i.step.clone()).collect(),
-        };
+        let seq = self.current_sequence();
         let dir = self.presets_dir();
         let r = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(preset_path(&dir, &seq.name), seq.encode()));
         match r {

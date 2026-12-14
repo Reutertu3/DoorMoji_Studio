@@ -17,6 +17,8 @@ pub const PIN: u8 = 0x04;
 pub const SEQ_BEGIN: u8 = 0x05;
 pub const SEQ_STEP: u8 = 0x06;
 pub const SEQ_END: u8 = 0x07;
+/// A TEXT or IMAGE with animated effects above it (`effects.rs`).
+pub const EFFECT: u8 = 0x08;
 pub const RESULT: u8 = 0x80;
 
 pub fn crc32(data: &[u8]) -> u32 {
@@ -61,6 +63,49 @@ pub fn text(t: &Text) -> Vec<u8> {
     p.push(u8::from(t.scroll));
     p.extend_from_slice(t.text.as_bytes());
     frame(TEXT, &p)
+}
+
+/// Effects of one EFFECT payload: 1 to 4.
+pub const MAX_EFFECTS: usize = 4;
+pub const EFFECT_AMOUNT: std::ops::RangeInclusive<u8> = 1..=10;
+
+/// The EFFECT frame: `effects` (id, amount) above the content of a TEXT or IMAGE frame. None when the frame is not a
+/// TEXT or IMAGE, the effects are not valid, or the payload is too large.
+pub fn effect(effects: &[(u8, u8)], content: &[u8]) -> Option<Vec<u8>> {
+    let (kind, payload) = unframe(content)?;
+    let valid =
+        |&(id, amount): &(u8, u8)| crate::effects::Kind::from_id(id).is_some() && EFFECT_AMOUNT.contains(&amount);
+    if !(kind == TEXT || kind == IMAGE)
+        || effects.is_empty()
+        || effects.len() > MAX_EFFECTS
+        || !effects.iter().all(valid)
+    {
+        return None;
+    }
+    let mut p = vec![effects.len() as u8];
+    for &(id, amount) in effects {
+        p.extend_from_slice(&[id, amount]);
+    }
+    p.push(kind);
+    p.extend_from_slice(payload);
+    (p.len() <= MAX_PAYLOAD).then(|| frame(EFFECT, &p))
+}
+
+/// (id, amount) of each effect of an EFFECT payload.
+pub type Effects = Vec<(u8, u8)>;
+
+/// The effects and the content (type, payload) of an EFFECT payload.
+pub fn parse_effect(p: &[u8]) -> Option<(Effects, u8, &[u8])> {
+    let n = usize::from(*p.first()?);
+    if n == 0 || n > MAX_EFFECTS {
+        return None;
+    }
+    let list: Vec<(u8, u8)> = p.get(1..1 + 2 * n)?.chunks(2).map(|c| (c[0], c[1])).collect();
+    let kind = *p.get(1 + 2 * n)?;
+    let ok = list
+        .iter()
+        .all(|&(id, a)| crate::effects::Kind::from_id(id).is_some() && EFFECT_AMOUNT.contains(&a));
+    (ok && (kind == TEXT || kind == IMAGE)).then(|| (list, kind, &p[2 + 2 * n..]))
 }
 
 /// An indexed image with one or more frames, as the display keeps it.
@@ -240,6 +285,7 @@ impl Status {
                 "The DoorMoji received a part of the sequence.".into()
             }
             Status::Format if kind == SEQ_BEGIN => "Update the DoorMoji firmware to play sequences.".into(),
+            Status::Format if kind == EFFECT => "Update the DoorMoji firmware to show effects.".into(),
             Status::Size if kind == SEQ_BEGIN => "The sequence is too large for the DoorMoji (8 MB).".into(),
             Status::Ok => "Shown on the DoorMoji.".into(),
             Status::Crc => "Transfer error. Send again.".into(),
@@ -330,6 +376,29 @@ mod tests {
         assert_eq!(&f[7..16], &[255, 255, 255, 0, 0, 0, 64, 0, 1]);
         assert_eq!(&f[16..18], b"Hi");
         assert_eq!(f.len(), 7 + 11 + 4);
+    }
+
+    #[test]
+    fn effect_frame_wraps_the_content() {
+        let inner = text(&Text {
+            text: "Hi",
+            fg: [255, 255, 255],
+            bg: [0, 0, 0],
+            size: 64,
+            scroll: false,
+        });
+        let f = effect(&[(1, 4), (4, 6)], &inner).unwrap();
+        let (kind, p) = unframe(&f).unwrap();
+        assert_eq!(kind, EFFECT);
+        assert_eq!(&p[..6], &[2, 1, 4, 4, 6, TEXT]);
+        let (list, k, payload) = parse_effect(p).unwrap();
+        assert_eq!((list, k), (vec![(1, 4), (4, 6)], TEXT));
+        assert_eq!(payload, unframe(&inner).unwrap().1);
+        for bad in [&[][..], &[(0, 5)], &[(5, 5)], &[(1, 0)], &[(1, 11)], &[(1, 5); 5]] {
+            assert!(effect(bad, &inner).is_none(), "{bad:?}");
+        }
+        assert!(effect(&[(1, 5)], &pin("1234").unwrap()).is_none());
+        assert!(parse_effect(&p[..5]).is_none());
     }
 
     #[test]

@@ -101,6 +101,16 @@ fn simulator_shows_all_kinds() {
     assert_eq!(shared.state().message.clone().map(|m| m.0), Some(false));
     send(&shared, "text after error", proto::text(&text));
 
+    // Effects above a text and above an image.
+    let fx = proto::effect(&[(1, 4), (4, 6)], &proto::text(&text)).unwrap();
+    send(&shared, "effect over text", fx.clone());
+    let im = proto::image(&emotes::EMOTES[1].image()).unwrap();
+    send(
+        &shared,
+        "effect over image",
+        proto::effect(&[(2, 6), (3, 5)], &im).unwrap(),
+    );
+
     // A sequence of three screens with transitions; then a text stops it.
     let step = |frame: Vec<u8>, transition| {
         let (kind, payload) = proto::unframe(&frame).map(|(k, p)| (k, p.to_vec())).unwrap();
@@ -118,6 +128,7 @@ fn simulator_shows_all_kinds() {
         steps: vec![
             step(proto::text(&text), Transition::Cut),
             step(proto::image(&emotes::EMOTES[1].image()).unwrap(), Transition::FlipClock),
+            step(fx, Transition::Fade),
             step(
                 proto::text(&proto::Text {
                     text: "Back soon",

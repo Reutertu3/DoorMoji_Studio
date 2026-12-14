@@ -68,7 +68,7 @@ The OSD tokens and `RAIL_WIDTH` of OxideFPV are not used.
   in `warning`, a notice such as "Added as screen 3 of the sequence.", or "Connect to a DoorMoji to send."), then
   the buttons.
   - Screen: **Add to sequence** and the primary **Send to DoorMoji** in the rest of the width.
-  - Sequence: the primary **Send sequence**, disabled until the firmware can play sequences, with a caption.
+  - Sequence: the primary **Send sequence** in the full width.
 - **Stage**: the preview, 5 : 3, at the full width (`PREVIEW_MAX` at most, and small enough that the controls below
   it fit in a wide window; above the editor, `STAGE_SHARE` of the free height at most). It shows the content as the display does: text in B612 Bold, indexed images enlarged
   by whole numbers.

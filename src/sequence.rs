@@ -8,7 +8,7 @@ use std::ops::RangeInclusive;
 use image::imageops::{FilterType, resize};
 use image::{Rgba, RgbaImage};
 
-use crate::proto::{self, HEIGHT, IMAGE, MAX_PAYLOAD, TEXT, WIDTH};
+use crate::proto::{self, EFFECT, HEIGHT, IMAGE, MAX_PAYLOAD, TEXT, WIDTH};
 use crate::scene;
 
 pub const VERSION: u8 = 1;
@@ -62,7 +62,7 @@ impl Transition {
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Step {
-    /// [`TEXT`] or [`IMAGE`].
+    /// [`TEXT`], [`IMAGE`] or [`EFFECT`].
     pub kind: u8,
     pub payload: Vec<u8>,
     /// The time on the screen after the transition.
@@ -145,7 +145,7 @@ impl Sequence {
             let transition_ms = r.u16()?;
             let hold_ms = r.u32()?;
             let len = r.u32()? as usize;
-            if !(kind == TEXT || kind == IMAGE) || len > MAX_PAYLOAD {
+            if !(kind == TEXT || kind == IMAGE || kind == EFFECT) || len > MAX_PAYLOAD {
                 return None;
             }
             steps.push(Step {
@@ -207,6 +207,7 @@ pub fn decode_step(kind: u8, payload: &[u8]) -> Option<Decoded> {
     match kind {
         TEXT => proto::parse_text(payload).map(Decoded::Text),
         IMAGE => proto::decode_image(payload).map(Decoded::Image),
+        EFFECT => proto::parse_effect(payload).and_then(|(_, kind, inner)| decode_step(kind, inner)),
         _ => None,
     }
 }

@@ -19,6 +19,8 @@ English).
 - A protocol change has four parts: `src/proto.rs`, `main/proto.c` of the firmware, the tests of the two, and
   `PROTOCOL.md`. Do them in one change.
 - Add a test for each protocol, parser or conversion change.
+- `src/effects.rs` follows `main/effect.c` of the firmware. Change the two together; the checksum test in
+  `src/effects.rs` and in `sim/test.c` must have the same value.
 - Do not use `unwrap` on data from Bluetooth, the network or a file.
 - Write comments only for intent that the code cannot show.
 - Each JNI function in `src/android/mod.rs` has a `native` declaration in `Native.java`. Each static method of

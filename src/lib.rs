@@ -3,6 +3,7 @@
 //! The protocol, the media conversion, the link and the interface (egui) are plain Rust and build on each system,
 //! so the tests and the desktop test bench run on the development computer. `android` holds the platform part.
 
+pub mod effects;
 pub mod emotes;
 pub mod link;
 pub mod media;
