@@ -559,33 +559,73 @@ pub fn nav_item(ui: &mut egui::Ui, width: f32, icon: Icon, label: &str, selected
     response
 }
 
-/// Equal parts across the full width, one selected: the modes of a page.
+/// Equal parts across the full width, one selected: a choice between a few values. One frame with a raised part for
+/// the selected value; the command colour stays for actions and the page navigation.
 pub fn tabs<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let mut changed = false;
-    let gap = SPACE_1;
-    let n = options.len() as f32;
-    let w = ((ui.available_width() - gap * (n - 1.0)) / n).floor();
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = gap;
-        for &(v, label) in options {
-            let selected = *value == v;
-            let text = if selected {
-                RichText::new(label).color(on_command())
-            } else {
-                RichText::new(label)
-            };
-            let mut button = egui::Button::new(text).min_size(Vec2::new(w, CONTROL_HEIGHT));
-            if selected {
-                button = button.fill(command_fill());
-            }
-            let r = ui.add_sized([w, CONTROL_HEIGHT], button);
-            if r.clicked() && !selected {
-                *value = v;
-                changed = true;
-            }
+    let (rect, frame) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CONTROL_HEIGHT), egui::Sense::hover());
+    let radius = radius_control();
+    let p = palette();
+    ui.painter().rect(rect, radius, p.field, egui::Stroke::new(1.0, p.hairline), egui::StrokeKind::Inside);
+    let w = rect.width() / options.len() as f32;
+    for (i, &(v, label)) in options.iter().enumerate() {
+        let part = egui::Rect::from_min_size(rect.min + Vec2::new(w * i as f32, 0.0), Vec2::new(w, rect.height()));
+        let response = ui.interact(part, frame.id.with(i), egui::Sense::click());
+        let selected = *value == v;
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
+        let fill = if selected {
+            p.pressed
+        } else if response.hovered() {
+            p.raised
+        } else {
+            Color32::TRANSPARENT
+        };
+        ui.painter().rect_filled(part.shrink(3.0), radius, fill);
+        let font = if selected { bold(TYPE_BODY) } else { FontId::proportional(TYPE_BODY) };
+        let color = if selected { p.text } else { p.muted };
+        ui.painter().text(part.center(), egui::Align2::CENTER_CENTER, label, font, color);
+        if response.clicked() && !selected {
+            *value = v;
+            changed = true;
         }
-    });
+    }
     changed
+}
+
+/// A section that opens with a tap. `summary`: its state in one line, at the right of the closed header.
+pub fn fold<R>(
+    ui: &mut egui::Ui,
+    id: &str,
+    title: &str,
+    summary: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> Option<R> {
+    ui.add_space(SPACE_2);
+    let id = ui.make_persistent_id(id);
+    let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+    let open = state.is_open();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), CONTROL_HEIGHT), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, radius_control(), palette().raised);
+    }
+    let painter = ui.painter();
+    painter.line_segment([rect.left_top(), rect.right_top()], egui::Stroke::new(1.0, hairline()));
+    let y = rect.center().y;
+    painter.text(egui::pos2(rect.left(), y), egui::Align2::LEFT_CENTER, title, bold(TYPE_BODY), text());
+    let mark = if open { "−" } else { "+" };
+    painter.text(egui::pos2(rect.right() - SPACE_2, y), egui::Align2::RIGHT_CENTER, mark, bold(TYPE_TITLE), muted());
+    if !open && !summary.is_empty() {
+        let galley = painter.layout_no_wrap(summary.into(), FontId::proportional(TYPE_CAPTION), muted());
+        let x = (rect.right() - SPACE_6 - galley.size().x).max(rect.left() + rect.width() / 2.0);
+        let clip = egui::Rect::from_x_y_ranges(x..=rect.right() - SPACE_6, rect.y_range());
+        painter.with_clip_rect(clip).galley(egui::pos2(x, y - galley.size().y / 2.0), galley, muted());
+    }
+    if response.clicked() {
+        state.toggle(ui);
+    }
+    state.store(ui.ctx());
+    state.show_body_unindented(ui, |ui| add(ui)).map(|r| r.inner)
 }
 
 /// A control with its label above it, as a caption.

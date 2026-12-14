@@ -5,13 +5,15 @@ use std::time::Duration;
 use egui::{Color32, Pos2, Rect, RichText, Sense, Stroke, TextureOptions, Vec2, pos2, vec2};
 
 use super::theme::{self, Icon};
-use super::{Action, Drag, HISTORY_MAX, Mode, Placed, Platform, SeqItem, Studio, Tool, color, rgb, save_history};
+use super::{
+    Action, Drag, HISTORY_MAX, Mode, Placed, Platform, SCREEN_EXT, SeqItem, Studio, Tool, color, list_presets,
+    preset_path, rgb, save_history,
+};
 use crate::effects::{self, Clock};
 use crate::emotes::{self, EMOTES, PALETTE};
-use crate::link::Conn;
 use crate::media::Fit;
 use crate::proto::{self, Image, Rgb};
-use crate::scene::{self, Kind, Layer};
+use crate::scene::{self, Content, Kind, Layer, Saved};
 use crate::sequence::{self, Step, Transition};
 
 const GRIDS: [(usize, usize, &str); 4] = [
@@ -63,9 +65,19 @@ impl Studio {
         proto::effect(&list, &frame).ok_or_else(|| "The screen is too large for an effect.".into())
     }
 
-    /// Up to two effects, each with its amount. A preset fills both.
+    /// Up to two effects above the screen, folded; the closed header names them.
     fn effect_editor(&mut self, ui: &mut egui::Ui) {
-        theme::section(ui, "Effects");
+        let names: Vec<&str> = self
+            .effect_list()
+            .iter()
+            .filter_map(|&(id, _)| effects::Kind::from_id(id).map(|k| k.name()))
+            .collect();
+        let summary = if names.is_empty() { "None".into() } else { names.join(" + ") };
+        theme::fold(ui, "effects", "Effects", &summary, |ui| self.effect_slots(ui));
+    }
+
+    /// Up to two effects, each with its amount. A preset fills both.
+    fn effect_slots(&mut self, ui: &mut egui::Ui) {
         let kinds = [
             effects::Kind::Snow,
             effects::Kind::Fireworks,
@@ -106,6 +118,109 @@ impl Studio {
             "Up to two effects above the screen. The display draws them live: more effects or a higher amount \
              can lower its frame rate.",
         ));
+    }
+
+    /// Save the screen of the Text, Pixel or Layers mode with its effects; load it again later.
+    fn screen_presets(&mut self, ui: &mut egui::Ui) {
+        let summary = match self.screen_presets.len() {
+            0 => String::new(),
+            n => n.to_string(),
+        };
+        theme::fold(ui, "saved-screens", "Saved screens", &summary, |ui| self.saved_screens(ui));
+    }
+
+    fn saved_screens(&mut self, ui: &mut egui::Ui) {
+        let saved = self.saved_screen();
+        theme::field(ui, "Save this screen as", |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.screen_name)
+                        .hint_text("Back soon")
+                        .desired_width((ui.available_width() - 72.0).max(80.0)),
+                );
+                let can = saved.is_some() && !self.screen_name.trim().is_empty();
+                if ui.add_enabled(can, egui::Button::new("Save")).clicked()
+                    && let Some(saved) = &saved
+                {
+                    self.save_screen(ui, saved);
+                }
+            });
+        });
+        if self.mode == Mode::Image {
+            ui.label(theme::caption(
+                "Images are not saved here. Add the image to a sequence and save the sequence.",
+            ));
+        }
+        if let Some(name) = self.preset_list(ui, self.screen_presets.clone(), SCREEN_EXT) {
+            self.load_screen(ui, &name);
+        }
+    }
+
+    /// The screen of the mode as a preset; None in Image mode.
+    fn saved_screen(&self) -> Option<Saved> {
+        let content = match self.mode {
+            Mode::Text => Content::Text {
+                text: self.text.clone(),
+                size: self.text_size,
+                fg: rgb(self.fg),
+                bg: rgb(self.bg),
+                scroll: self.scroll,
+            },
+            Mode::Pixel => Content::Pixels {
+                w: self.grid.0,
+                h: self.grid.1,
+                px: self.pixels.clone(),
+                bg: self.pixel_bg,
+            },
+            Mode::Layers => Content::Layers {
+                layers: self.layers.iter().map(|p| p.layer.clone()).collect(),
+                bg: rgb(self.compose_bg),
+            },
+            Mode::Image => return None,
+        };
+        Some(Saved {
+            content,
+            effects: self.effect_list(),
+        })
+    }
+
+    fn save_screen(&mut self, ui: &egui::Ui, saved: &Saved) {
+        let name = self.screen_name.trim().to_string();
+        let dir = self.presets_dir();
+        match crate::store::write(&preset_path(&dir, &name, SCREEN_EXT), &saved.encode()) {
+            Ok(()) => self.note(ui, true, format!("Saved the screen {name}.")),
+            Err(e) => self.note(ui, false, format!("The screen is not saved: {e}")),
+        }
+        self.screen_presets = list_presets(&dir, SCREEN_EXT);
+    }
+
+    fn load_screen(&mut self, ui: &egui::Ui, name: &str) {
+        let data = crate::store::read(&preset_path(&self.presets_dir(), name, SCREEN_EXT)).ok();
+        let Some(saved) = data.as_deref().and_then(Saved::decode) else {
+            return self.note(ui, false, format!("The screen {name} cannot be read."));
+        };
+        match saved.content {
+            Content::Text { text, size, fg, bg, scroll } => {
+                self.mode = Mode::Text;
+                (self.text, self.text_size, self.scroll) = (text, size, scroll);
+                (self.fg, self.bg) = (color(fg), color(bg));
+            }
+            Content::Pixels { w, h, px, bg } => {
+                self.mode = Mode::Pixel;
+                self.push_undo();
+                (self.grid, self.pixels, self.pixel_bg) = ((w, h), px, bg);
+            }
+            Content::Layers { layers, bg } => {
+                self.mode = Mode::Layers;
+                self.layers = layers.into_iter().map(|layer| Placed { layer, tex: None }).collect();
+                self.compose_bg = color(bg);
+                (self.selected, self.drag, self.composed) = (None, None, None);
+            }
+        }
+        self.effects = std::array::from_fn(|i| saved.effects.get(i).copied());
+        self.picking_emote = false;
+        self.screen_name = name.into();
+        self.note(ui, true, format!("Loaded the screen {name}."));
     }
 
     /// The frame for the content of a mode. Layers draws the layers again (not the cached message).
@@ -169,6 +284,7 @@ impl Studio {
                             Mode::Layers => self.layers_editor(ui),
                         });
                         ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.effect_editor(ui));
+                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| self.screen_presets(ui));
                     });
                 });
             });
@@ -204,16 +320,12 @@ impl Studio {
         egui::Panel::bottom("actions")
             .frame(egui::Frame::new().fill(theme::surface()).inner_margin(theme::EDGE))
             .show(ui, |ui| {
-                let (ready, sending) = {
-                    let s = self.shared.state();
-                    (s.conn == Conn::Ready, s.sending.is_some())
-                };
                 let msg = self.message();
                 let problem = match &msg {
                     Some(Err(e)) => Some(e.as_str()),
                     _ => None,
                 };
-                self.status_line(ui, problem, true);
+                self.status_line(ui, problem);
                 ui.horizontal(|ui| {
                     let add = ui.add_enabled(
                         matches!(msg, Some(Ok(_))),
@@ -222,13 +334,7 @@ impl Studio {
                     if add.clicked() {
                         self.add_to_sequence(ui);
                     }
-                    let can = ready && !sending && matches!(msg, Some(Ok(_)));
-                    let label = if sending { "Sending…" } else { "Send to DoorMoji" };
-                    let send = ui.add_enabled(
-                        can,
-                        theme::primary(label).min_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT)),
-                    );
-                    if send.clicked()
+                    if self.send_button(ui, "Send", matches!(msg, Some(Ok(_))))
                         && let Some(Ok(data)) = msg
                     {
                         if self.mode == Mode::Text {
@@ -399,14 +505,13 @@ impl Studio {
     }
 
     fn text_editor(&mut self, ui: &mut egui::Ui) {
-        theme::field(ui, "Text", |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut self.text)
-                    .desired_rows(2)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("What should the door say?"),
-            );
-        });
+        ui.add_space(theme::SPACE_2);
+        ui.add(
+            egui::TextEdit::multiline(&mut self.text)
+                .desired_rows(2)
+                .desired_width(f32::INFINITY)
+                .hint_text("What should the door say?"),
+        );
 
         theme::section(ui, "Quick texts");
         // The texts that you sent, with their style; then the presets that are not in the history.

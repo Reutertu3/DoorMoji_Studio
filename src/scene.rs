@@ -7,6 +7,7 @@ use image::{Rgba, RgbaImage};
 use crate::emotes::PALETTE;
 use crate::media;
 use crate::proto::{HEIGHT, Image, Rgb, WIDTH};
+use crate::sequence::Reader;
 
 static FONT: &[u8] = include_bytes!("../assets/fonts/B612-Bold.ttf");
 
@@ -222,6 +223,181 @@ pub fn render(layers: &[Layer], bg: Rgb) -> Image {
     media::quantize(&[(0, canvas)], bg)
 }
 
+/// A screen preset: what the Text, Pixel or Layers editor needs to show the screen again, and its effects.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Saved {
+    pub content: Content,
+    pub effects: Vec<(u8, u8)>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Content {
+    Text { text: String, size: u16, fg: Rgb, bg: Rgb, scroll: bool },
+    /// Indices into [`PALETTE`]; `bg` is the index of the background.
+    Pixels { w: usize, h: usize, px: Vec<u8>, bg: u8 },
+    Layers { layers: Vec<Layer>, bg: Rgb },
+}
+
+const SAVED_MAGIC: &[u8; 4] = b"DMS1";
+const SAVED_MAX_TEXT: usize = 4096;
+const SAVED_MAX_SIDE: usize = 256;
+const SAVED_MAX_LAYERS: usize = 64;
+
+
+
+fn put_text(b: &mut Vec<u8>, s: &str) {
+    let s = &s[..s.floor_char_boundary(SAVED_MAX_TEXT)];
+    b.extend_from_slice(&(s.len() as u16).to_le_bytes());
+    b.extend_from_slice(s.as_bytes());
+}
+
+fn put_pixels(b: &mut Vec<u8>, w: usize, h: usize, px: &[u8]) {
+    b.extend_from_slice(&(w as u16).to_le_bytes());
+    b.extend_from_slice(&(h as u16).to_le_bytes());
+    b.extend_from_slice(px);
+}
+
+fn get_text(r: &mut Reader) -> Option<String> {
+    let n = usize::from(r.u16()?);
+    if n > SAVED_MAX_TEXT {
+        return None;
+    }
+    String::from_utf8(r.take(n)?.to_vec()).ok()
+}
+
+fn get_rgb(r: &mut Reader) -> Option<Rgb> {
+    r.take(3)?.try_into().ok()
+}
+
+fn get_byte(r: &mut Reader) -> Option<u8> {
+    Some(r.take(1)?[0])
+}
+
+/// w, h and the pixels; each pixel a valid palette index.
+fn get_pixels(r: &mut Reader) -> Option<(usize, usize, Vec<u8>)> {
+    let (w, h) = (usize::from(r.u16()?), usize::from(r.u16()?));
+    if w == 0 || h == 0 || w > SAVED_MAX_SIDE || h > SAVED_MAX_SIDE {
+        return None;
+    }
+    let px = r.take(w * h)?.to_vec();
+    px.iter().all(|&i| usize::from(i) < PALETTE.len()).then_some((w, h, px))
+}
+
+impl Saved {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut b = SAVED_MAGIC.to_vec();
+        let fx = &self.effects[..self.effects.len().min(crate::proto::MAX_EFFECTS)];
+        b.push(fx.len() as u8);
+        for &(id, amount) in fx {
+            b.extend_from_slice(&[id, amount]);
+        }
+        match &self.content {
+            Content::Text { text, size, fg, bg, scroll } => {
+                b.push(0);
+                put_text(&mut b, text);
+                b.extend_from_slice(&size.to_le_bytes());
+                b.extend_from_slice(fg);
+                b.extend_from_slice(bg);
+                b.push(u8::from(*scroll));
+            }
+            Content::Pixels { w, h, px, bg } => {
+                b.extend_from_slice(&[1, *bg]);
+                put_pixels(&mut b, *w, *h, px);
+            }
+            Content::Layers { layers, bg } => {
+                b.push(2);
+                b.extend_from_slice(bg);
+                let layers = &layers[..layers.len().min(SAVED_MAX_LAYERS)];
+                b.push(layers.len() as u8);
+                for l in layers {
+                    b.extend_from_slice(&l.x.to_le_bytes());
+                    b.extend_from_slice(&l.y.to_le_bytes());
+                    match &l.kind {
+                        Kind::Text { text, size, color } => {
+                            b.push(0);
+                            put_text(&mut b, text);
+                            b.extend_from_slice(&size.to_le_bytes());
+                            b.extend_from_slice(color);
+                        }
+                        Kind::Pixels { w, h, px, clear, scale } => {
+                            b.extend_from_slice(&[1, *clear]);
+                            b.extend_from_slice(&scale.to_le_bytes());
+                            put_pixels(&mut b, *w, *h, px);
+                        }
+                    }
+                }
+            }
+        }
+        b
+    }
+
+    /// None when the data is not a valid preset (a damaged file or a newer version).
+    pub fn decode(data: &[u8]) -> Option<Saved> {
+        let mut r = Reader(data);
+        if r.take(4)? != SAVED_MAGIC {
+            return None;
+        }
+        let n = usize::from(get_byte(&mut r)?);
+        if n > crate::proto::MAX_EFFECTS {
+            return None;
+        }
+        let mut effects = Vec::with_capacity(n);
+        for _ in 0..n {
+            let (id, amount) = (get_byte(&mut r)?, get_byte(&mut r)?);
+            if crate::effects::Kind::from_id(id).is_none() || !crate::proto::EFFECT_AMOUNT.contains(&amount) {
+                return None;
+            }
+            effects.push((id, amount));
+        }
+        let content = match get_byte(&mut r)? {
+            0 => Content::Text {
+                text: get_text(&mut r)?,
+                size: r.u16()?,
+                fg: get_rgb(&mut r)?,
+                bg: get_rgb(&mut r)?,
+                scroll: get_byte(&mut r)? != 0,
+            },
+            1 => {
+                let bg = get_byte(&mut r)?;
+                let (w, h, px) = get_pixels(&mut r)?;
+                if usize::from(bg) >= PALETTE.len() {
+                    return None;
+                }
+                Content::Pixels { w, h, px, bg }
+            }
+            2 => {
+                let bg = get_rgb(&mut r)?;
+                let count = usize::from(get_byte(&mut r)?);
+                if count > SAVED_MAX_LAYERS {
+                    return None;
+                }
+                let mut layers = Vec::with_capacity(count);
+                for _ in 0..count {
+                    let (x, y) = (r.u32()? as i32, r.u32()? as i32);
+                    let kind = match get_byte(&mut r)? {
+                        0 => Kind::Text {
+                            text: get_text(&mut r)?,
+                            size: r.u16()?.clamp(8, 480),
+                            color: get_rgb(&mut r)?,
+                        },
+                        1 => {
+                            let clear = get_byte(&mut r)?;
+                            let scale = r.u16()?.clamp(1, MAX_SCALE);
+                            let (w, h, px) = get_pixels(&mut r)?;
+                            Kind::Pixels { w, h, px, clear, scale }
+                        }
+                        _ => return None,
+                    };
+                    layers.push(Layer { kind, x, y });
+                }
+                Content::Layers { layers, bg }
+            }
+            _ => return None,
+        };
+        r.0.is_empty().then_some(Saved { content, effects })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -346,5 +522,43 @@ mod tests {
         assert!(matches!(p, Kind::Pixels { scale: 8, .. }));
         p.set_height(0.0, 128);
         assert!(matches!(p, Kind::Pixels { scale: 1, .. }));
+    }
+
+    #[test]
+    fn saved_screens_round_trip_and_bad_data_is_refused() {
+        let text = Saved {
+            content: Content::Text { text: "Come in ☕".into(), size: 96, fg: [1, 2, 3], bg: [4, 5, 6], scroll: true },
+            effects: vec![(1, 6), (3, 10)],
+        };
+        let pixels = Saved {
+            content: Content::Pixels { w: 2, h: 3, px: vec![0, 1, 2, 3, 4, 15], bg: 3 },
+            effects: vec![],
+        };
+        let layers = Saved {
+            content: Content::Layers {
+                layers: vec![
+                    Layer { kind: Kind::Text { text: "Hi".into(), size: 40, color: [9; 3] }, x: -5, y: 470 },
+                    Layer { kind: Kind::Pixels { w: 1, h: 1, px: vec![6], clear: 0, scale: 8 }, x: 3, y: 4 },
+                ],
+                bg: [7; 3],
+            },
+            effects: vec![(2, 1)],
+        };
+        for s in [&text, &pixels, &layers] {
+            let b = s.encode();
+            assert_eq!(Saved::decode(&b).as_ref(), Some(s));
+            for n in 0..b.len() {
+                assert_eq!(Saved::decode(&b[..n]), None, "cut at {n}");
+            }
+            let mut long = b.clone();
+            long.push(0);
+            assert_eq!(Saved::decode(&long), None);
+        }
+        let mut bad = pixels.encode();
+        *bad.last_mut().unwrap() = 16;
+        assert_eq!(Saved::decode(&bad), None, "palette index");
+        let mut bad = text.encode();
+        bad[6] = 11;
+        assert_eq!(Saved::decode(&bad), None, "effect amount");
     }
 }

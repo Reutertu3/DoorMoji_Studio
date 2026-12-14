@@ -29,11 +29,11 @@ it. It stays at its place while you edit below it. Select one of four modes belo
 | Mode | Function |
 | --- | --- |
 | Text | Text with a size from 24 to 400 pixels, a text colour and a background colour. A long text can scroll in one line. **Quick texts** gives the last 20 texts that you sent (with their size and colours) and frequent texts. |
-| Pixel | A pixel editor on the preview: 16 colours, pen, fill, erase, **Undo**. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. **Start from an emote**: 119 built-in pixel emotes in 11 groups (Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons, Food & drinks, Flags, Pop culture, Animals, Weather, Signs). Tap a group to show its emotes. All are original designs; the flags show the national flags. |
+| Pixel | A pixel editor on the preview: 16 colours, pen, fill, erase, **Undo**. Grids: 16 × 16, 32 × 32, 20 × 12, 40 × 24. **Start from an emote**: 132 built-in pixel emotes in 11 groups (Moods, Retro games, Sci-fi, 80s & 90s, Party & seasons, Food & drinks, Flags, Pop culture, Animals, Weather, Signs). Tap a group to show its emotes. All are original designs; the flags show the national flags. |
 | Image | PNG, JPEG, WebP, BMP and GIF (with animation). **Fit** shows the full image. **Fill** fills the screen and cuts two edges. |
 | Layers | Text, emotes and your drawing as layers on one screen. Tap a layer to select it. Drag a layer to move it. Drag its corner, or use **Size**, to change its size. The app makes one image from the layers. |
 
-- **Effects** (below the editor of each mode) puts up to two animations above the screen. **Effect 1** and
+- **Effects** (below the editor of each mode; tap the header to open it) puts up to two animations above the screen. **Effect 1** and
   **Effect 2**: Snow, Fireworks, Sparkle or Fairy lights, each with its **Amount** (how many particles, 1 to 10).
   **Combinations** sets both: Christmas (snow and fairy lights) or New Year (fireworks and sparkle). The display
   cannot draw more than two effects at a good frame rate. The display draws the effect live; the preview shows the same particles
@@ -52,6 +52,9 @@ Flip clock, Flip disc, Dissolve, Blinds).
   Full screen. Turn the phone for a larger picture. Back closes the full screen.
 - **Real times in the preview** uses the times of the screens. Without it, each screen stays 2 s at most.
 - **Presets** keeps sequences on the phone.
+- **Saved screens** (below the effects on the Screen page) keeps a Text, Pixel or Layers screen with its effects.
+  **Load** opens it again in its editor, so that you can change it. Images are not kept there: add the image to a
+  sequence and save the sequence.
 - **Send sequence** sends the sequence to the display. The display keeps it and plays it, also after a power
   cycle. The bar at the top shows the progress of each screen. An old firmware cannot play sequences: the app
   then tells you to update the firmware.

@@ -8,9 +8,8 @@ use egui::{Color32, Rect, RichText, Sense, Stroke, TextureOptions, pos2, vec2};
 
 use super::screen::paint_effects;
 use super::theme::{self, Icon};
-use super::{Action, Page, SeqItem, Studio, color_image, list_presets, preset_path};
+use super::{Action, Page, SEQ_EXT, SeqItem, Studio, color_image, list_presets, preset_path};
 use crate::effects;
-use crate::link::Conn;
 use crate::proto;
 use crate::sequence::{self, Decoded, Player, Sequence, Transition, View};
 
@@ -493,35 +492,8 @@ impl Studio {
                 }
             });
         });
-        if self.presets.is_empty() {
-            ui.label(theme::caption("No presets yet. The presets stay on this device."));
-        }
-        let mut load = None;
-        let mut delete = None;
-        for name in self.presets.clone() {
-            ui.horizontal(|ui| {
-                ui.label(&name);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if self.confirm_button(
-                        ui,
-                        &format!("delete-preset-{name}"),
-                        "Delete the preset",
-                        Some(Icon::Trash),
-                    ) {
-                        delete = Some(name.clone());
-                    }
-                    if ui.button("Load").clicked() {
-                        load = Some(name.clone());
-                    }
-                });
-            });
-        }
-        if let Some(name) = load {
+        if let Some(name) = self.preset_list(ui, self.presets.clone(), SEQ_EXT) {
             self.load_preset(ui, &name);
-        }
-        if let Some(name) = delete {
-            crate::store::remove(&preset_path(&self.presets_dir(), &name));
-            self.presets = list_presets(&self.presets_dir());
         }
     }
 
@@ -538,17 +510,9 @@ impl Studio {
         egui::Panel::bottom("seq-actions")
             .frame(egui::Frame::new().fill(theme::surface()).inner_margin(theme::EDGE))
             .show(ui, |ui| {
-                let (ready, sending) = {
-                    let s = self.shared.state();
-                    (s.conn == Conn::Ready, s.sending.is_some())
-                };
-                self.status_line(ui, None, false);
-                let label = if sending { "Sending…" } else { "Send sequence" };
-                let send = ui.add_enabled(
-                    ready && !sending && !self.seq.is_empty(),
-                    theme::primary(label).min_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT)),
-                );
-                if send.clicked()
+                self.status_line(ui, None);
+                let can = !self.seq.is_empty();
+                if self.send_button(ui, "Send sequence", can)
                     && let Some(first) = self.shared.begin_frames(self.current_sequence().frames())
                 {
                     self.notice = None;
@@ -560,16 +524,16 @@ impl Studio {
     fn save_preset(&mut self, ui: &egui::Ui) {
         let seq = self.current_sequence();
         let dir = self.presets_dir();
-        let r = crate::store::write(&preset_path(&dir, &seq.name), &seq.encode());
+        let r = crate::store::write(&preset_path(&dir, &seq.name, SEQ_EXT), &seq.encode());
         match r {
             Ok(()) => self.note(ui, true, format!("Saved the preset {}.", seq.name)),
             Err(e) => self.note(ui, false, format!("The preset is not saved: {e}")),
         }
-        self.presets = list_presets(&dir);
+        self.presets = list_presets(&dir, SEQ_EXT);
     }
 
     fn load_preset(&mut self, ui: &egui::Ui, name: &str) {
-        let data = crate::store::read(&preset_path(&self.presets_dir(), name)).ok();
+        let data = crate::store::read(&preset_path(&self.presets_dir(), name, SEQ_EXT)).ok();
         let Some(seq) = data.as_deref().and_then(Sequence::decode) else {
             return self.note(ui, false, format!("The preset {name} cannot be read."));
         };

@@ -234,6 +234,9 @@ pub struct Studio {
     seq_real: bool,
     seq_full: bool,
     presets: Vec<String>,
+    /// The saved screens of the Screen page, and the name to save the screen as.
+    screen_presets: Vec<String>,
+    screen_name: String,
 
     /// The two effects above the screen: id and amount (1 to 10). The second is used only with the first.
     effects: [Option<(u8, u8)>; proto::MAX_EFFECTS],
@@ -319,13 +322,16 @@ impl Studio {
             seq_real: false,
             seq_full: false,
             presets: Vec::new(),
+            screen_presets: Vec::new(),
+            screen_name: String::new(),
             effects: [None; proto::MAX_EFFECTS],
             fx: None,
             seq_fx: None,
             new_pin: String::new(),
         };
         studio.history = load_history(&studio.history_path());
-        studio.presets = list_presets(&studio.presets_dir());
+        studio.presets = list_presets(&studio.presets_dir(), SEQ_EXT);
+        studio.screen_presets = list_presets(&studio.presets_dir(), SCREEN_EXT);
         studio
     }
 
@@ -472,6 +478,35 @@ impl Studio {
         }
     }
 
+    /// The presets `names` (files with the extension `ext`), each with Load and Delete. Returns the name to load.
+    fn preset_list(&mut self, ui: &mut egui::Ui, names: Vec<String>, ext: &str) -> Option<String> {
+        let dir = self.presets_dir();
+        if names.is_empty() {
+            ui.label(theme::caption("No presets yet. The presets stay on this device."));
+        }
+        let (mut load, mut delete) = (None, None);
+        for name in names {
+            ui.horizontal(|ui| {
+                ui.label(&name);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let id = format!("delete-{ext}-{name}");
+                    if self.confirm_button(ui, &id, "Delete the preset", Some(Icon::Trash)) {
+                        delete = Some(name.clone());
+                    }
+                    if ui.button("Load").clicked() {
+                        load = Some(name.clone());
+                    }
+                });
+            });
+        }
+        if let Some(name) = delete {
+            store::remove(&preset_path(&dir, &name, ext));
+            self.presets = list_presets(&dir, SEQ_EXT);
+            self.screen_presets = list_presets(&dir, SCREEN_EXT);
+        }
+        load
+    }
+
     fn note(&mut self, ui: &egui::Ui, ok: bool, text: impl Into<String>) {
         self.notice = Some((ok, text.into(), ui.input(|i| i.time)));
     }
@@ -598,13 +633,13 @@ impl Studio {
                     };
                     let (word, c) = match (conn, sending) {
                         (Conn::Ready, Some((done, total, _))) => {
-                            (format!("SENDING {} %", done * 100 / total.max(1)), theme::command())
+                            (format!("Sending {} %", done * 100 / total.max(1)), theme::command())
                         }
-                        (Conn::Ready, None) => ("CONNECTED".into(), theme::engaged()),
-                        (Conn::Scanning, _) => ("SEARCHING".into(), theme::caution()),
-                        (Conn::Connecting, _) => ("CONNECTING".into(), theme::caution()),
-                        (Conn::Pairing, _) => ("PAIRING".into(), theme::caution()),
-                        (Conn::Offline, _) => ("OFFLINE".into(), theme::muted()),
+                        (Conn::Ready, None) => ("Connected".into(), theme::engaged()),
+                        (Conn::Scanning, _) => ("Searching".into(), theme::caution()),
+                        (Conn::Connecting, _) => ("Connecting".into(), theme::caution()),
+                        (Conn::Pairing, _) => ("Pairing".into(), theme::caution()),
+                        (Conn::Offline, _) => ("Offline".into(), theme::muted()),
                     };
                     theme::chip(ui, &word, c);
                     // The button first; the name of the display gets the remaining width.
@@ -656,9 +691,21 @@ impl Studio {
             });
     }
 
+    /// The primary button of an action bar, enabled with a link (Connect is at the top right). True: send now.
+    fn send_button(&mut self, ui: &mut egui::Ui, label: &str, ready_to_send: bool) -> bool {
+        let (ready, sending) = {
+            let s = self.shared.state();
+            (s.conn == Conn::Ready, s.sending.is_some())
+        };
+        let label = if sending { "Sending…" } else { label };
+        let size = vec2(ui.available_width(), theme::CONTROL_HEIGHT);
+        ui.add_enabled_ui(ready && ready_to_send && !sending, |ui| ui.add_sized(size, theme::primary(label)))
+            .inner
+            .clicked()
+    }
+
     /// The last result of the link, else a notice of the app. One line above the buttons of the action bar.
-    /// `hint`: without another line, say that Send needs a connection.
-    fn status_line(&self, ui: &mut egui::Ui, problem: Option<&str>, hint: bool) {
+    fn status_line(&self, ui: &mut egui::Ui, problem: Option<&str>) {
         let now = ui.input(|i| i.time);
         let link = self.shared.state().message.clone();
         let notice = self
@@ -671,9 +718,6 @@ impl Studio {
                 (*ok, text.clone())
             });
         let line = problem.map(|p| (false, p.to_string())).or(notice).or(link);
-        if hint && line.is_none() && self.shared.state().conn != Conn::Ready {
-            ui.label(theme::caption("Connect to a DoorMoji to send."));
-        }
         if let Some((ok, text)) = line {
             let (c, mark) = if ok {
                 (theme::engaged(), "✔")
@@ -784,8 +828,12 @@ fn color_image(img: &image::RgbaImage) -> egui::ColorImage {
     egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw())
 }
 
+/// The file extensions of the sequence presets and of the screen presets.
+const SEQ_EXT: &str = "dmseq";
+const SCREEN_EXT: &str = "dmscr";
+
 /// The file of a preset: the name with only letters, digits, space, `-` and `_`.
-fn preset_path(dir: &std::path::Path, name: &str) -> PathBuf {
+fn preset_path(dir: &std::path::Path, name: &str, ext: &str) -> PathBuf {
     let stem: String = name
         .chars()
         .map(|c| {
@@ -796,13 +844,13 @@ fn preset_path(dir: &std::path::Path, name: &str) -> PathBuf {
             }
         })
         .collect();
-    dir.join(format!("{stem}.dmseq"))
+    dir.join(format!("{stem}.{ext}"))
 }
 
-fn list_presets(dir: &std::path::Path) -> Vec<String> {
+fn list_presets(dir: &std::path::Path, ext: &str) -> Vec<String> {
     let mut names: Vec<String> = store::list(dir)
         .into_iter()
-        .filter_map(|n| n.strip_suffix(".dmseq").map(String::from))
+        .filter_map(|n| n.strip_suffix(&format!(".{ext}")).map(String::from))
         .collect();
     names.sort();
     names
@@ -949,7 +997,7 @@ mod tests {
         assert!(load_history(&dir.join("missing")).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
 
-        assert_eq!(preset_path(&dir, "Lunch/../x?"), dir.join("Lunch____x_.dmseq"));
-        assert_eq!(preset_path(&dir, "Mittag Pause-2"), dir.join("Mittag Pause-2.dmseq"));
+        assert_eq!(preset_path(&dir, "Lunch/../x?", SEQ_EXT), dir.join("Lunch____x_.dmseq"));
+        assert_eq!(preset_path(&dir, "Mittag Pause-2", SCREEN_EXT), dir.join("Mittag Pause-2.dmscr"));
     }
 }
